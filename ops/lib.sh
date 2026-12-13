@@ -13,6 +13,8 @@ APP="${PREFIX}-helpdesk"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TF_DIR="$ROOT/terraform"
 export AWS_REGION="$REGION" AWS_DEFAULT_REGION="$REGION"
+# never open the AWS CLI pager (less): long output would wait for "q" forever
+export AWS_PAGER=""
 
 log()  { printf '\033[1;34m[%s]\033[0m %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
 die()  { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; if [[ $- == *i* ]]; then return 1; else exit 1; fi; }
