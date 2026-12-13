@@ -6,6 +6,10 @@ variable "prefix" { type = string }
 variable "bucket_arns" { type = map(string) }
 variable "ecr_repository_arn" { type = string }
 variable "alerts_topic_arn" { type = string }
+variable "github_repo_with_ids" {
+  description = "owner@owner_id/repo@repo_id: the OIDC subject format GitHub uses for newer repositories"
+  type        = string
+}
 variable "github_repo" {
   type        = string
   description = "owner/name of the GitHub repository allowed to assume the CI role"
@@ -219,10 +223,14 @@ resource "aws_iam_role" "github" {
       Condition = {
         StringEquals = { "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com" }
         StringLike = {
-          # only the main branch and the protected "production" environment
+          # only the main branch and the protected "production" environment.
+          # GitHub sends either the classic subject (owner/repo) or, for newer
+          # repositories, one with immutable ids (owner@id/repo@id): accept both.
           "token.actions.githubusercontent.com:sub" = [
             "repo:${var.github_repo}:ref:refs/heads/main",
             "repo:${var.github_repo}:environment:production",
+            "repo:${var.github_repo_with_ids}:ref:refs/heads/main",
+            "repo:${var.github_repo_with_ids}:environment:production",
           ]
         }
       }

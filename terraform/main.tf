@@ -73,6 +73,7 @@ module "iam" {
   ecr_repository_arn          = module.storage.ecr_repository_arn
   alerts_topic_arn            = aws_sns_topic.alerts.arn
   github_repo                 = var.github_repo
+  github_repo_with_ids        = var.github_repo_with_ids
   create_github_oidc_provider = var.create_github_oidc_provider
 }
 
