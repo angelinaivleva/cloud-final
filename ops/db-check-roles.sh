@@ -24,6 +24,6 @@ SQL" 120
 CH=$(instance_by_tag Role clickhouse)
 ssm_run "$CH" "PW=\$(cat /root/.ch_default_pw)
 echo '== ClickHouse weak password (expect: rejected by password_complexity)'
-clickhouse-client --password \"\$PW\" -q \"CREATE USER weak IDENTIFIED BY 'short1A'\" 2>&1 | head -n 3 || true
+clickhouse-client --password \"\$PW\" -q \"CREATE USER weak IDENTIFIED BY 'short1A'\" </dev/null 2>&1 | head -n 3 || true
 echo '== analyst is read-only (expect: readonly error)'
-clickhouse-client --password \"\$PW\" -q 'SHOW GRANTS FOR analytics; SHOW GRANTS FOR analyst'" 120
+for u in analytics analyst; do clickhouse-client --password \"\$PW\" -q \"SHOW GRANTS FOR \$u\" </dev/null; done" 120
