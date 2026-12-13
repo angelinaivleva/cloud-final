@@ -102,8 +102,11 @@ resource "aws_vpc_endpoint" "s3" {
 }
 
 # ---------- NAT instance (ADR 0003: ~$4/month instead of a ~$35 NAT gateway) ----------
-data "aws_ssm_parameter" "al2023_arm" {
-  name = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64"
+# Ubuntu 24.04 (same base as every other VM) ships iptables, so the NAT
+# needs no package install on first boot: on a 512 MB t4g.nano, dnf on
+# Amazon Linux 2023 stalled and the forwarding rule was never added.
+data "aws_ssm_parameter" "ubuntu_arm" {
+  name = "/aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id"
 }
 
 resource "aws_security_group" "nat" {
@@ -146,7 +149,7 @@ resource "aws_iam_instance_profile" "nat" {
 }
 
 resource "aws_instance" "nat" {
-  ami                         = data.aws_ssm_parameter.al2023_arm.value
+  ami                         = data.aws_ssm_parameter.ubuntu_arm.value
   instance_type               = var.nat_instance_type
   subnet_id                   = aws_subnet.public[0].id
   vpc_security_group_ids      = [aws_security_group.nat.id]
@@ -154,41 +157,38 @@ resource "aws_instance" "nat" {
   source_dest_check           = false
   iam_instance_profile        = aws_iam_instance_profile.nat.name
   user_data_replace_on_change = true
-  # No `set -e`: every step must run even if one is noisy, and forwarding +
-  # MASQUERADE are applied first so egress works before anything optional.
-  # Rules are persisted by writing /etc/sysconfig/iptables directly (AL2023
-  # has no `service` command, so `service iptables save` fails there).
+  # No packages, no `set -e`: forwarding + MASQUERADE are applied at once,
+  # and a systemd unit re-applies them on every boot.
   user_data = <<-EOT
     #!/bin/bash
     exec > >(tee -a /var/log/nat-setup.log) 2>&1
-    echo 'net.ipv4.ip_forward = 1' > /etc/sysctl.d/90-nat.conf
+    cat > /usr/local/sbin/nat-rules.sh <<'SCRIPT'
+    #!/bin/bash
     sysctl -w net.ipv4.ip_forward=1
-    for i in 1 2 3 4 5 6 7 8 9 10; do
-      dnf install -y iptables-nft iptables-services && break
-      echo "dnf failed, retry $i"; sleep 10
-    done
     IFACE=$(ip -o -4 route show to default | awk '{print $5}' | head -n1)
-    cat > /etc/sysconfig/iptables <<RULES
-    *nat
-    :PREROUTING ACCEPT [0:0]
-    :INPUT ACCEPT [0:0]
-    :OUTPUT ACCEPT [0:0]
-    :POSTROUTING ACCEPT [0:0]
-    -A POSTROUTING -o $IFACE -s ${var.vpc_cidr} -j MASQUERADE
-    COMMIT
-    *filter
-    :INPUT ACCEPT [0:0]
-    :FORWARD ACCEPT [0:0]
-    :OUTPUT ACCEPT [0:0]
-    COMMIT
-    RULES
-    systemctl enable iptables
-    systemctl restart iptables
-    iptables -t nat -C POSTROUTING -o "$IFACE" -s ${var.vpc_cidr} -j MASQUERADE \
+    iptables -P FORWARD ACCEPT
+    iptables -t nat -C POSTROUTING -o "$IFACE" -s ${var.vpc_cidr} -j MASQUERADE 2>/dev/null \
       || iptables -t nat -A POSTROUTING -o "$IFACE" -s ${var.vpc_cidr} -j MASQUERADE
+    SCRIPT
+    chmod 0755 /usr/local/sbin/nat-rules.sh
+    cat > /etc/systemd/system/nat-rules.service <<'UNIT'
+    [Unit]
+    Description=NAT forwarding and MASQUERADE for the private subnets
+    After=network-online.target
+    Wants=network-online.target
+    [Service]
+    Type=oneshot
+    ExecStart=/usr/local/sbin/nat-rules.sh
+    RemainAfterExit=yes
+    [Install]
+    WantedBy=multi-user.target
+    UNIT
+    echo 'net.ipv4.ip_forward = 1' > /etc/sysctl.d/90-nat.conf
+    systemctl daemon-reload
+    systemctl enable --now nat-rules.service
     iptables -t nat -S POSTROUTING
     sysctl net.ipv4.ip_forward
-    systemctl disable --now sshd || true
+    systemctl disable --now ssh.socket ssh.service || true
     echo NAT-READY
   EOT
   metadata_options {
