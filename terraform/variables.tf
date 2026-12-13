@@ -84,6 +84,12 @@ variable "github_repo" {
   default = "angelinaivleva/cloud-final"
 }
 
+variable "github_repo_with_ids" {
+  description = "Same repo as owner@owner_id/repo@repo_id (GitHub OIDC subject with immutable ids)"
+  type        = string
+  default     = "angelinaivleva@239139820/cloud-final@1494787248"
+}
+
 variable "create_github_oidc_provider" {
   description = "false if the account already has the token.actions.githubusercontent.com provider"
   type        = bool
