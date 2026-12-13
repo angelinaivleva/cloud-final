@@ -137,7 +137,7 @@ resource "aws_vpc_security_group_egress_rule" "db_http" {
 
 resource "aws_vpc_security_group_egress_rule" "db_to_db" {
   security_group_id            = aws_security_group.db.id
-  description                  = "Replica -> primary 5432"
+  description                  = "Replica to primary 5432"
   referenced_security_group_id = aws_security_group.db.id
   ip_protocol                  = "tcp"
   from_port                    = 5432
