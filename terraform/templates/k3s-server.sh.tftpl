@@ -20,6 +20,14 @@ disable:
 node-label:
   - topology.kubernetes.io/zone=$AZ
   - ${prefix}/role=server
+# The server (t4g.small, 2 GB) runs only the control plane and k3s add-ons:
+# app + monitoring go to the agents. Without this, Prometheus/Grafana landed
+# here, memory ran out and the node (and its SSM agent) stopped responding.
+node-taint:
+  - CriticalAddonsOnly=true:NoExecute
+kubelet-arg:
+  - system-reserved=memory=300Mi
+  - eviction-hard=memory.available<200Mi
 tls-san:
   - ${server_ip}
   - k3s-server.${private_zone}
