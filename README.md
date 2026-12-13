@@ -1,17 +1,60 @@
-# campus-app — final project template
+# ci-angelina-ivleva-0834: IT Helpdesk Tickets platform on AWS
 
-> **CSS4005 Cloud Infrastructure Construction — Final Project template (Narxoz University).** Click **“Use this template”** to create your own public repo.
-> Assignment: [final-project.pdf](https://weeebdev-edu.github.io/css4005/pdfs/final-project.pdf) · Rubric: [final-project-rubric.pdf](https://weeebdev-edu.github.io/css4005/pdfs/final-project-rubric.pdf) · Report template: [final-project-report-template.pdf](https://weeebdev-edu.github.io/css4005/pdfs/final-project-report-template.pdf) · Free tier guide: [free-tier-guide.pdf](https://weeebdev-edu.github.io/css4005/pdfs/free-tier-guide.pdf)
+CSS4005 Cloud Infrastructure Construction, final project (Narxoz University), Angelina Ivleva.
+A production-shaped platform for a small helpdesk-ticket API: **k3s across two AZs
+behind an ALB, self-hosted PostgreSQL primary/replica + ClickHouse on VMs,
+everything in Terraform, secrets in SSM, CI/CD with security gates, Prometheus/Grafana/Loki,
+backups that meet RPO 1 h / RTO 30 min, inside a $40/month budget.**
 
+Report: [REPORT.md](REPORT.md) · Architecture: [docs/architecture.md](docs/architecture.md) ·
+ADRs: [docs/adr](docs/adr) · Runbooks: [docs/runbooks.md](docs/runbooks.md)
 
-A small, production-shaped web service that you **deploy and operate** for your
-final project. The app is done for you, already observable and configurable.
-Your job is everything around it: infrastructure, containers, orchestration,
-CI/CD, secrets, monitoring, logging, security and the database.
+## My variant (applied everywhere)
+| Field | Value | Applied in |
+|---|---|---|
+| theme | IT helpdesk tickets | `k8s/app/configmap.yaml` (`APP_NAME`), DB `helpdesk` |
+| resource_prefix | `ci-angelina-ivleva-0834` | `terraform/variables.tf` (`prefix`), every resource name/tag, k8s namespace + names |
+| vpc_cidr | `10.170.0.0/16` | `terraform/variables.tf`, `terraform/modules/network` |
+| traffic_pattern | spiky | `k8s/app/hpa.yaml` (fast up / slow down), ASG target tracking, `ops/load-test.js` |
+| rpo / rto | 1 h / 30 min | WAL archive ≤5 min + replica, hourly incr; `ops/db-failover.sh`, `ops/db-restore-drill.sh` |
+| monthly_budget_usd | 40 | `terraform/modules/monitoring` (AWS Budget), `ops/pause.sh` |
+| db_engine | PostgreSQL 18 (self-hosted VMs) | `terraform/modules/database`, `terraform/templates/postgres.sh.tftpl` |
+| clickhouse_required | yes | `terraform/modules/clickhouse`, `CLICKHOUSE_URL` secret |
+| cluster | managed-k8s-if-credits → **k3s on autoscaled VMs** | `terraform/modules/k3s`, [ADR 0001](docs/adr/0001-k3s-on-autoscaled-vms-instead-of-eks.md) |
+| hpa_cpu_target | 50 % | `k8s/app/hpa.yaml`, ASG target tracking |
+| password policy | min 15 + symbol | PostgreSQL credcheck, ClickHouse `password_complexity`, `PASSWORD_MIN_LENGTH=15`, CI job `password-policy` |
+| alerts | CPU > 60 %, 5xx > 20/min | `terraform/modules/monitoring`, `k8s/app/prometheusrule.yaml` |
+| backup_retention_days | 14 | pgBackRest, S3 lifecycle, DLM snapshots, etcd snapshots |
 
-Click **Use this template** to create your own repository (public, so it works
-as a portfolio). Read your course's final-project assignment for the exact
-requirements and your personal variant.
+## Repository layout
+```
+app/                 FastAPI service (template) + presigned-URL endpoint, SQL roles
+terraform/           root stack + modules: network security storage iam k3s database clickhouse edge monitoring
+terraform/bootstrap  remote-state bucket (versioned, encrypted, TLS-only)
+terraform/templates  cloud-init / startup scripts (hardening, k3s, PostgreSQL, ClickHouse)
+k8s/app              Deployment, Service, Ingress, HPA, PDB, NetworkPolicy, ExternalSecret, alerts
+k8s/platform         External Secrets, kube-prometheus-stack, Loki, Alloy, node termination handler, dashboards
+ops/                 up/down/pause, deploy/rollback, failover, restore drill, zone drill, load test, evidence
+docs/                architecture, ADRs, runbooks
+.github/workflows    ci-cd (checks → build → push → deploy → smoke → rollback), rollback
+```
+
+## Quick start (AWS)
+Prerequisites: AWS CLI v2 with admin credentials for the first apply, Terraform ≥ 1.10, jq, kustomize.
+```bash
+cp terraform/terraform.tfvars.example terraform/terraform.tfvars   # set alert_email
+ops/up.sh                       # state bucket, SSM secrets, terraform apply (~15 min)
+# GitHub → Settings → Environments → production: vars AWS_DEPLOY_ROLE_ARN (terraform output
+#   github_deploy_role_arn), AWS_REGION=eu-central-1, APP_URL (terraform output app_url)
+git push origin main            # CI builds, scans, pushes and deploys
+ops/collect-evidence.sh         # outputs for the report
+ops/pause.sh                    # stop paying for compute between sessions
+ops/down.sh                     # destroy + leftover check
+```
+
+---
+
+# Template documentation (app)
 
 ## What the app does
 

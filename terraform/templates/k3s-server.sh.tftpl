@@ -1,0 +1,140 @@
+#!/bin/bash
+# k3s SERVER (control plane, embedded etcd) for ${prefix}.
+set -euo pipefail
+exec > >(tee -a /var/log/${prefix}-bootstrap.log) 2>&1
+PREFIX="${prefix}"
+REGION="${region}"
+
+${hardening}
+
+AZ=$(imds placement/availability-zone)
+K3S_TOKEN=$(ssm_get k3s/token)
+
+install -d -m 0700 /etc/rancher/k3s
+cat > /etc/rancher/k3s/config.yaml <<CFG
+cluster-init: true
+write-kubeconfig-mode: "0600"
+secrets-encryption: true
+disable:
+  - servicelb            # the AWS ALB is the load balancer
+node-label:
+  - topology.kubernetes.io/zone=$AZ
+  - ${prefix}/role=server
+tls-san:
+  - ${server_ip}
+  - k3s-server.${private_zone}
+etcd-s3: true
+etcd-s3-region: ${region}
+etcd-s3-bucket: ${backups_bucket}
+etcd-s3-folder: etcd
+etcd-snapshot-schedule-cron: "0 */6 * * *"
+etcd-snapshot-retention: 56   # 4 per day x 14 days (backup_retention_days)
+kube-apiserver-arg:
+  - audit-log-path=/var/log/k3s-audit.log
+  - audit-log-maxage=14
+CFG
+
+# Traefik: plain NodePort behind the ALB (TLS ends at the ALB).
+install -d /var/lib/rancher/k3s/server/manifests
+cat > /var/lib/rancher/k3s/server/manifests/traefik-config.yaml <<'YAML'
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    deployment:
+      replicas: 2
+    service:
+      type: NodePort
+    ports:
+      web:
+        nodePort: ${traefik_node_port}
+        forwardedHeaders:
+          trustedIPs: ["${vpc_cidr}"]
+      websecure:
+        expose:
+          default: false
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: topology.kubernetes.io/zone
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: traefik
+    metrics:
+      prometheus:
+        service:
+          enabled: true
+YAML
+
+curl -sfL https://get.k3s.io | INSTALL_K3S_CHANNEL="${k3s_channel}" K3S_TOKEN="$K3S_TOKEN" sh -s - server
+unset K3S_TOKEN
+
+# ECR tokens live 12 h: refresh the image pull secret every 6 h.
+cat > /usr/local/bin/ecr-pull-secret <<'SH'
+#!/bin/bash
+set -euo pipefail
+NS="${app_namespace}"
+PW=$(aws ecr get-login-password --region "${region}")
+k3s kubectl get ns "$NS" >/dev/null 2>&1 || k3s kubectl create ns "$NS"
+k3s kubectl -n "$NS" create secret docker-registry ecr-pull \
+  --docker-server="${ecr_registry}" --docker-username=AWS --docker-password="$PW" \
+  --dry-run=client -o yaml | k3s kubectl apply -f -
+SH
+chmod 0750 /usr/local/bin/ecr-pull-secret
+cat > /etc/systemd/system/ecr-pull-secret.service <<'UNIT'
+[Unit]
+Description=Refresh ECR image pull secret
+After=k3s.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/ecr-pull-secret
+UNIT
+cat > /etc/systemd/system/ecr-pull-secret.timer <<'UNIT'
+[Unit]
+Description=Refresh ECR pull secret every 6 hours
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=6h
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now ecr-pull-secret.timer
+
+# Agents removed by scale-in or spot reclaim leave NotReady Node objects:
+# delete nodes that have been NotReady for more than 10 minutes.
+cat > /usr/local/bin/k3s-node-gc <<'SH'
+#!/bin/bash
+set -euo pipefail
+now=$(date +%s)
+k3s kubectl get nodes -o json | jq -r '.items[]
+  | select(.metadata.labels["${prefix}/role"]=="agent")
+  | . as $n | .status.conditions[] | select(.type=="Ready" and .status!="True")
+  | "\($n.metadata.name) \(.lastTransitionTime)"' |
+while read -r name since; do
+  age=$(( now - $(date -d "$since" +%s) ))
+  if [ "$age" -gt 600 ]; then echo "deleting $name (NotReady $${age}s)"; k3s kubectl delete node "$name"; fi
+done
+SH
+chmod 0750 /usr/local/bin/k3s-node-gc
+cat > /etc/systemd/system/k3s-node-gc.service <<'UNIT'
+[Unit]
+Description=Remove agents that left the autoscaling group
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/k3s-node-gc
+UNIT
+cat > /etc/systemd/system/k3s-node-gc.timer <<'UNIT'
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now k3s-node-gc.timer
+
+echo "k3s server ready in $AZ"

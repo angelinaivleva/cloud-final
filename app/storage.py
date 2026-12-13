@@ -24,6 +24,9 @@ class LocalStorage:
     def check(self) -> bool:
         return self.root.is_dir()
 
+    def presign(self, key: str, filename: str, ttl: int) -> str | None:
+        return None  # a local folder has no signed URLs
+
 
 class S3Storage:
     def __init__(self, bucket: str):
@@ -37,6 +40,18 @@ class S3Storage:
 
     def get(self, key: str) -> bytes:
         return self.client.get_object(Bucket=self.bucket, Key=key)["Body"].read()
+
+    def presign(self, key: str, filename: str, ttl: int) -> str | None:
+        """Short-lived GET URL: the bucket stays private (Block Public Access)."""
+        return self.client.generate_presigned_url(
+            "get_object",
+            Params={
+                "Bucket": self.bucket,
+                "Key": key,
+                "ResponseContentDisposition": f'attachment; filename="{filename}"',
+            },
+            ExpiresIn=ttl,
+        )
 
     def check(self) -> bool:
         try:
@@ -57,6 +72,11 @@ class GCSStorage:
 
     def get(self, key: str) -> bytes:
         return self.bucket.blob(key).download_as_bytes()
+
+    def presign(self, key: str, filename: str, ttl: int) -> str | None:
+        from datetime import timedelta
+
+        return self.bucket.blob(key).generate_signed_url(expiration=timedelta(seconds=ttl), version="v4")
 
     def check(self) -> bool:
         try:

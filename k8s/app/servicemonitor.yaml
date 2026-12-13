@@ -1,0 +1,12 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: ci-angelina-ivleva-0834-helpdesk
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: helpdesk
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 15s

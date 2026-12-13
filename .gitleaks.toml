@@ -1,0 +1,8 @@
+# gitleaks: default rules + allowlist for the documented placeholder values
+[extend]
+useDefault = true
+
+[allowlist]
+description = "local-only example values"
+paths = ['''\.env\.example''']
+regexes = ['''Change-Me-[A-Za-z0-9!]+''']

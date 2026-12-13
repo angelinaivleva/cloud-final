@@ -1,0 +1,28 @@
+#!/bin/bash
+# k3s AGENT (worker) launched by the autoscaling group in either AZ.
+set -euo pipefail
+exec > >(tee -a /var/log/${prefix}-bootstrap.log) 2>&1
+PREFIX="${prefix}"
+REGION="${region}"
+
+${hardening}
+
+AZ=$(imds placement/availability-zone)
+K3S_TOKEN=$(ssm_get k3s/token)
+
+# Wait for the control plane (the server may still be booting on first apply).
+for i in $(seq 1 60); do
+  curl -sk --max-time 3 "${server_url}/ping" >/dev/null && break
+  echo "waiting for k3s server ($i)"; sleep 10
+done
+
+install -d -m 0700 /etc/rancher/k3s
+cat > /etc/rancher/k3s/config.yaml <<CFG
+node-label:
+  - topology.kubernetes.io/zone=$AZ
+  - ${prefix}/role=agent
+CFG
+
+curl -sfL https://get.k3s.io | INSTALL_K3S_CHANNEL="${k3s_channel}" K3S_URL="${server_url}" K3S_TOKEN="$K3S_TOKEN" sh -s - agent
+unset K3S_TOKEN
+echo "k3s agent joined from $AZ"

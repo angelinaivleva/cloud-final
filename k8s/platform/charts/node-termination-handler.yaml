@@ -1,0 +1,16 @@
+# Drains a spot agent when AWS sends the 2-minute interruption notice (IMDS mode).
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: aws-node-termination-handler
+  namespace: kube-system
+spec:
+  repo: https://aws.github.io/eks-charts
+  chart: aws-node-termination-handler
+  targetNamespace: kube-system
+  valuesContent: |-
+    enableSpotInterruptionDraining: true
+    enableRebalanceMonitoring: true
+    enableScheduledEventDraining: true
+    nodeSelector:
+      ci-angelina-ivleva-0834/role: agent

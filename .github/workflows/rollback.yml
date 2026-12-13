@@ -1,0 +1,27 @@
+# Manual rollback: Actions -> rollback -> Run workflow (optionally a revision number).
+name: rollback
+
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: "ReplicaSet revision (empty = previous)"
+        required: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  rollback:
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'eu-central-1' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - run: ops/rollback.sh "${{ inputs.revision }}"

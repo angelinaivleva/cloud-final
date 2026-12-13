@@ -210,6 +210,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             headers = {"content-disposition": f'attachment; filename="{item.attachment_name}"'}
             return Response(data, media_type=item.attachment_type or "application/octet-stream", headers=headers)
 
+    @app.get("/api/items/{item_id}/attachment-url")
+    def attachment_url(item_id: int):
+        """Presigned (expiring) download link straight from object storage."""
+        with db.session() as s:
+            item = get_or_404(s, item_id)
+            if not item.attachment_key:
+                raise HTTPException(404, "no attachment")
+            ttl = settings.presign_ttl_seconds
+            url = storage.presign(item.attachment_key, item.attachment_name or "file", ttl)
+            if not url:
+                raise HTTPException(501, "signed URLs need STORAGE_BACKEND=s3 or gcs")
+            return {"url": url, "expires_in": ttl}
+
     @app.post("/api/admin/check-password")
     def password_policy(body: PasswordIn):
         return check_password(body.password, settings.password_min_length)

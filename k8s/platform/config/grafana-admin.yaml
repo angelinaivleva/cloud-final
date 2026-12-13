@@ -1,0 +1,21 @@
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: grafana-admin
+  namespace: monitoring
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: aws-ssm
+  target:
+    name: grafana-admin
+    template:
+      engineVersion: v2
+      data:
+        admin-user: admin
+        admin-password: "{{ .pw }}"
+  data:
+    - secretKey: pw
+      remoteRef:
+        key: /ci-angelina-ivleva-0834/grafana/admin_password

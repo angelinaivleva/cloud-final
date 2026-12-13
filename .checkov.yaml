@@ -1,0 +1,39 @@
+# Checkov (IaC scan) configuration. Every skipped check is an ACCEPTED finding
+# with its reason; the same list is the "IaC scan" rows of report section 10.
+framework:
+  - terraform
+  - kubernetes
+  - dockerfile
+compact: true
+quiet: true
+skip-check:
+  # --- false positives: settings live in the launch template, Checkov reads only aws_instance
+  - CKV2_AWS_41   # IAM role attached: set via launch_template.iam_instance_profile
+  - CKV_AWS_79    # IMDSv1 disabled: launch_template.metadata_options.http_tokens = required
+  - CKV_AWS_8     # EBS encrypted: launch_template block_device_mappings encrypted = true
+  - CKV_AWS_135   # EBS optimized: launch_template ebs_optimized = true
+  - CKV2_AWS_6    # Block Public Access exists (for_each resource not linked by Checkov)
+  - CKV_AWS_21    # versioning exists (for_each); flow-log bucket is append-only logs
+  - CKV2_AWS_5    # SGs are attached through launch templates / ALB
+  - CKV2_AWS_23   # Route53 private records point at instance IPs (for_each)
+  # --- accepted for cost (variant budget $40/month), see ADR 0004 and report section 13
+  - CKV2_AWS_28   # WAF on the ALB: ~$5+/month; ALB + SG + NACL instead
+  - CKV_AWS_91    # ALB access logs: CloudWatch metrics + app JSON logs in Loki instead
+  - CKV_AWS_18    # S3 server access logs: not needed for course data
+  - CKV_AWS_144   # S3 cross-region replication: doubles storage cost; RPO met in-region
+  - CKV2_AWS_62   # S3 event notifications: no consumer
+  - CKV_AWS_126   # EC2 detailed monitoring: $2+/instance; 5-min basic metrics + Prometheus 15 s
+  - CKV_AWS_136   # ECR KMS CMK: AES256 (AWS-owned key) is enough; a CMK is $1/month
+  - CKV_AWS_145   # S3 KMS CMK: AWS-managed aws/s3 key (or SSE-S3 for flow logs)
+  - CKV_AWS_189   # EBS CMK: AWS-managed aws/ebs key
+  # --- accepted by design
+  - CKV_AWS_150   # ALB deletion protection: off so the timed destroy/rebuild drill works
+  - CKV_AWS_260   # port 80 open on the ALB: only redirects to HTTPS (301)
+  - CKV_AWS_88    # NAT instance needs a public IP (it is the NAT)
+  - CKV_AWS_382   # NAT/node egress 0.0.0.0/0: package mirrors, SSM, ECR have no fixed IPs
+  - CKV_AWS_341   # IMDS hop limit 2 on k3s nodes: External Secrets / app pods use the node role (ADR 0005)
+  # --- Kubernetes: platform Helm charts are configured by values, not rendered here
+  - CKV_K8S_21    # default namespace: HelmChart CRs must live in kube-system for the k3s Helm controller
+  - CKV_K8S_43    # image digest: tags are immutable in ECR (IMMUTABLE repository)
+  - CKV_K8S_15    # imagePullPolicy Always: IfNotPresent is safe with immutable tags
+  - CKV_K8S_14    # image tag: k8s/app uses a kustomize placeholder, CD pins the immutable git-SHA tag

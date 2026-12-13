@@ -1,0 +1,286 @@
+{
+ "uid": "ci-angelina-ivleva-0834-db",
+ "title": "ci-angelina-ivleva-0834 / PostgreSQL + ClickHouse",
+ "schemaVersion": 39,
+ "time": {
+  "from": "now-3h",
+  "to": "now"
+ },
+ "refresh": "30s",
+ "tags": [
+  "ci-angelina-ivleva-0834"
+ ],
+ "panels": [
+  {
+   "id": 1,
+   "type": "stat",
+   "title": "pg_up per node",
+   "gridPos": {
+    "x": 0,
+    "y": 0,
+    "w": 6,
+    "h": 6
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "targets": [
+    {
+     "expr": "pg_up",
+     "refId": "A"
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "type": "stat",
+   "title": "Replica lag (s)",
+   "gridPos": {
+    "x": 6,
+    "y": 0,
+    "w": 6,
+    "h": 6
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "targets": [
+    {
+     "expr": "max(pg_replication_lag_seconds)",
+     "refId": "A"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s"
+    }
+   }
+  },
+  {
+   "id": 3,
+   "type": "stat",
+   "title": "Last WAL archived (age)",
+   "gridPos": {
+    "x": 12,
+    "y": 0,
+    "w": 6,
+    "h": 6
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "targets": [
+    {
+     "expr": "min(pg_stat_archiver_last_archive_age)",
+     "refId": "A"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s"
+    }
+   }
+  },
+  {
+   "id": 4,
+   "type": "stat",
+   "title": "Last backup (age, RPO 1 h)",
+   "gridPos": {
+    "x": 18,
+    "y": 0,
+    "w": 6,
+    "h": 6
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "targets": [
+    {
+     "expr": "time() - max(pgbackrest_last_success_timestamp_seconds)",
+     "refId": "A"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s"
+    }
+   }
+  },
+  {
+   "id": 5,
+   "type": "timeseries",
+   "title": "Connections by database",
+   "gridPos": {
+    "x": 0,
+    "y": 6,
+    "w": 12,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "targets": [
+    {
+     "expr": "sum by (instance, datname) (pg_stat_database_numbackends)",
+     "legendFormat": "{{instance}} {{datname}}",
+     "refId": "A"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {}
+   }
+  },
+  {
+   "id": 6,
+   "type": "timeseries",
+   "title": "Transactions/s",
+   "gridPos": {
+    "x": 12,
+    "y": 6,
+    "w": 12,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "targets": [
+    {
+     "expr": "sum by (instance) (rate(pg_stat_database_xact_commit[1m]))",
+     "legendFormat": "{{instance}} commits",
+     "refId": "A"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {}
+   }
+  },
+  {
+   "id": 7,
+   "type": "timeseries",
+   "title": "DB VM CPU %",
+   "gridPos": {
+    "x": 0,
+    "y": 14,
+    "w": 12,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "targets": [
+    {
+     "expr": "100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{job=\"db-node\",mode=\"idle\"}[5m])))",
+     "legendFormat": "{{instance}}",
+     "refId": "A"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percent",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       },
+       {
+        "color": "red",
+        "value": 60
+       }
+      ]
+     },
+     "custom": {
+      "thresholdsStyle": {
+       "mode": "line"
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": 8,
+   "type": "timeseries",
+   "title": "DB data disk used %",
+   "gridPos": {
+    "x": 12,
+    "y": 14,
+    "w": 12,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "targets": [
+    {
+     "expr": "100 * (1 - node_filesystem_avail_bytes{job=\"db-node\",mountpoint=~\"/var/lib/.*\"} / node_filesystem_size_bytes{job=\"db-node\",mountpoint=~\"/var/lib/.*\"})",
+     "legendFormat": "{{instance}} {{mountpoint}}",
+     "refId": "A"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percent"
+    }
+   }
+  },
+  {
+   "id": 9,
+   "type": "timeseries",
+   "title": "ClickHouse queries/s",
+   "gridPos": {
+    "x": 0,
+    "y": 22,
+    "w": 12,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "targets": [
+    {
+     "expr": "rate(ClickHouseProfileEvents_Query[1m])",
+     "legendFormat": "queries",
+     "refId": "A"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {}
+   }
+  },
+  {
+   "id": 10,
+   "type": "timeseries",
+   "title": "ClickHouse inserted rows/s",
+   "gridPos": {
+    "x": 12,
+    "y": 22,
+    "w": 12,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "targets": [
+    {
+     "expr": "rate(ClickHouseProfileEvents_InsertedRows[1m])",
+     "legendFormat": "rows",
+     "refId": "A"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {}
+   }
+  }
+ ]
+}
