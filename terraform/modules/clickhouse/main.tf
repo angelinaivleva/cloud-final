@@ -35,7 +35,17 @@ resource "aws_launch_template" "ch" {
   iam_instance_profile {
     name = var.instance_profile
   }
-  vpc_security_group_ids = [var.ch_sg_id]
+  # Network config lives entirely in the template (one ENI with the fixed IP and
+  # the SG). EC2 rejects template-level SGs combined with instance-level network
+  # settings ("Network interfaces and an instance-level security groups ...").
+  network_interfaces {
+    device_index                = 0
+    subnet_id                   = var.subnet_id
+    private_ip_address          = cidrhost(var.subnet_cidr, 20)
+    security_groups             = [var.ch_sg_id]
+    associate_public_ip_address = false
+    delete_on_termination       = true
+  }
   metadata_options {
     http_tokens                 = "required"
     http_put_response_hop_limit = 1
@@ -66,8 +76,6 @@ resource "aws_launch_template" "ch" {
 }
 
 resource "aws_instance" "ch" {
-  subnet_id  = var.subnet_id
-  private_ip = cidrhost(var.subnet_cidr, 20)
   launch_template {
     id      = aws_launch_template.ch.id
     version = aws_launch_template.ch.latest_version

@@ -31,7 +31,17 @@ resource "aws_launch_template" "server" {
   iam_instance_profile {
     name = var.server_profile
   }
-  vpc_security_group_ids = [var.node_sg_id]
+  # Network config lives entirely in the template (one ENI with the fixed IP and
+  # the SG). EC2 rejects template-level SGs combined with instance-level network
+  # settings ("Network interfaces and an instance-level security groups ...").
+  network_interfaces {
+    device_index                = 0
+    subnet_id                   = var.app_subnet_ids[0]
+    private_ip_address          = local.server_ip
+    security_groups             = [var.node_sg_id]
+    associate_public_ip_address = false
+    delete_on_termination       = true
+  }
   metadata_options {
     http_tokens                 = "required"
     http_put_response_hop_limit = 2 # pods (External Secrets) use the node role
@@ -57,8 +67,6 @@ resource "aws_launch_template" "server" {
 }
 
 resource "aws_instance" "server" {
-  subnet_id  = var.app_subnet_ids[0]
-  private_ip = local.server_ip
   launch_template {
     id      = aws_launch_template.server.id
     version = aws_launch_template.server.latest_version
@@ -109,12 +117,14 @@ resource "aws_launch_template" "agent" {
 }
 
 resource "aws_autoscaling_group" "agents" {
-  name                      = "${var.prefix}-k3s-agents"
-  vpc_zone_identifier       = var.app_subnet_ids
-  min_size                  = var.agent_min
-  max_size                  = var.agent_max
-  desired_capacity          = var.agent_min
-  health_check_type         = "ELB"
+  name                = "${var.prefix}-k3s-agents"
+  vpc_zone_identifier = var.app_subnet_ids
+  min_size            = var.agent_min
+  max_size            = var.agent_max
+  desired_capacity    = var.agent_min
+  # EC2 (not ELB): /readyz fails on every node until the app is deployed or
+  # while the DB is down, and ELB health would make the ASG replace healthy nodes.
+  health_check_type         = "EC2"
   health_check_grace_period = 300
   target_group_arns         = [var.target_group_arn]
   capacity_rebalance        = true

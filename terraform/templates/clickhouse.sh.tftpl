@@ -85,7 +85,7 @@ CREATE USER IF NOT EXISTS analytics IDENTIFIED WITH sha256_password BY '$APP_PW'
 GRANT CREATE TABLE, INSERT, SELECT ON helpdesk.* TO analytics;
 CREATE SETTINGS PROFILE IF NOT EXISTS readonly_profile SETTINGS readonly = 1;
 CREATE USER IF NOT EXISTS analyst IDENTIFIED WITH sha256_password BY '$ANALYST_PW'
-  HOST IP '${app_cidrs[0]}', IP '${app_cidrs[1]}' SETTINGS PROFILE readonly_profile;
+  HOST IP '${app_cidrs[0]}', IP '${app_cidrs[1]}' SETTINGS PROFILE 'readonly_profile';
 GRANT SELECT ON helpdesk.* TO analyst;
 SQL
 unset APP_PW ANALYST_PW

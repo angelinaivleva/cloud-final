@@ -72,21 +72,27 @@ chmod 0640 /etc/pgbackrest/pgbackrest.conf
 umask 022
 
 # ---- 4. create or adopt the cluster
-if [ "${initial_role}" = "replica" ] && [ ! -f "$PGDATA/PG_VERSION" ]; then
-  until pg_isready -h ${primary_ip} -p 5432 -q; do echo "waiting for primary ${primary_ip}"; sleep 10; done
-  sleep 20 # let the primary finish creating roles and slots
-  install -d -o postgres -g postgres -m 0700 "$PGDATA"
-  sudo -u postgres env PGPASSWORD="$REPL_PW" pg_basebackup \
-    -d "host=${primary_ip} user=replicator sslmode=require application_name=$NODE" \
-    -D "$PGDATA" -X stream -R -S "$NODE" -c fast -P
-fi
-
 NEW_CLUSTER=0
 if [ ! -f "$PGDATA/PG_VERSION" ]; then
   NEW_CLUSTER=1
+  # Debian layout: create the cluster (config in /etc/postgresql) first ...
   pg_createcluster $PGV main -- --data-checksums --auth-local=peer --auth-host=scram-sha-256
-else
-  [ -d /etc/postgresql/$PGV/main ] || pg_createcluster $PGV main   # adopt existing data dir
+  if [ "${initial_role}" = "replica" ]; then
+    NEW_CLUSTER=0
+    # ... then replace its data directory with a copy of the primary.
+    until pg_isready -h ${primary_ip} -p 5432 -q; do echo "waiting for primary ${primary_ip}"; sleep 10; done
+    ok=0
+    for attempt in $(seq 1 30); do
+      find "$PGDATA" -mindepth 1 -delete
+      if sudo -u postgres env PGPASSWORD="$REPL_PW" pg_basebackup \
+          -d "host=${primary_ip} user=replicator sslmode=require application_name=$NODE" \
+          -D "$PGDATA" -X stream -R -S "$NODE" -c fast; then ok=1; break; fi
+      echo "base backup attempt $attempt failed (primary still initialising?), retrying"; sleep 20
+    done
+    [ "$ok" = 1 ] || { echo "replica bootstrap failed"; exit 1; }
+  fi
+elif [ ! -d /etc/postgresql/$PGV/main ]; then
+  pg_createcluster $PGV main   # instance replaced: adopt the data volume that survived
 fi
 
 CONF_D=/etc/postgresql/$PGV/main/conf.d
