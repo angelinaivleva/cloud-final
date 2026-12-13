@@ -121,13 +121,9 @@ jobs:
       - uses: actions/checkout@v4
       - run: docker build -t helpdesk:ci .
       - name: Trivy image scan (fail on fixable HIGH/CRITICAL)
-        uses: aquasecurity/trivy-action@0.28.0
-        with:
-          image-ref: helpdesk:ci
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: "1"
-          format: table
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest \
+            image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --format table helpdesk:ci
 
   # ------------------------------------------------------------------ CD (main only)
   build-push:
