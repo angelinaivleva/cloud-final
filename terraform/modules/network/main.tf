@@ -154,18 +154,42 @@ resource "aws_instance" "nat" {
   source_dest_check           = false
   iam_instance_profile        = aws_iam_instance_profile.nat.name
   user_data_replace_on_change = true
-  user_data                   = <<-EOT
+  # No `set -e`: every step must run even if one is noisy, and forwarding +
+  # MASQUERADE are applied first so egress works before anything optional.
+  # Rules are persisted by writing /etc/sysconfig/iptables directly (AL2023
+  # has no `service` command, so `service iptables save` fails there).
+  user_data = <<-EOT
     #!/bin/bash
-    set -euo pipefail
-    dnf install -y iptables-services
+    exec > >(tee -a /var/log/nat-setup.log) 2>&1
     echo 'net.ipv4.ip_forward = 1' > /etc/sysctl.d/90-nat.conf
-    sysctl --system
-    IFACE=$(ip -o -4 route show to default | awk '{print $5}')
-    iptables -t nat -A POSTROUTING -o "$IFACE" -s ${var.vpc_cidr} -j MASQUERADE
-    iptables -F FORWARD
-    service iptables save
-    systemctl enable --now iptables
+    sysctl -w net.ipv4.ip_forward=1
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      dnf install -y iptables-nft iptables-services && break
+      echo "dnf failed, retry $i"; sleep 10
+    done
+    IFACE=$(ip -o -4 route show to default | awk '{print $5}' | head -n1)
+    cat > /etc/sysconfig/iptables <<RULES
+    *nat
+    :PREROUTING ACCEPT [0:0]
+    :INPUT ACCEPT [0:0]
+    :OUTPUT ACCEPT [0:0]
+    :POSTROUTING ACCEPT [0:0]
+    -A POSTROUTING -o $IFACE -s ${var.vpc_cidr} -j MASQUERADE
+    COMMIT
+    *filter
+    :INPUT ACCEPT [0:0]
+    :FORWARD ACCEPT [0:0]
+    :OUTPUT ACCEPT [0:0]
+    COMMIT
+    RULES
+    systemctl enable iptables
+    systemctl restart iptables
+    iptables -t nat -C POSTROUTING -o "$IFACE" -s ${var.vpc_cidr} -j MASQUERADE \
+      || iptables -t nat -A POSTROUTING -o "$IFACE" -s ${var.vpc_cidr} -j MASQUERADE
+    iptables -t nat -S POSTROUTING
+    sysctl net.ipv4.ip_forward
     systemctl disable --now sshd || true
+    echo NAT-READY
   EOT
   metadata_options {
     http_tokens = "required"
