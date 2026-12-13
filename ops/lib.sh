@@ -41,20 +41,23 @@ instance_by_tag() { # instance_by_tag Role k3s-server   |  instance_by_tag Node 
 # Run a shell script on an instance through SSM Run Command (no SSH) and print its output.
 ssm_run() { # ssm_run <instance-id> <script-text> [timeout-seconds]
   local id="$1" script="$2" timeout="${3:-600}" cmd status
+  local waited=0
+  # fails (instead of hanging) while the instance's SSM agent is not registered yet
   cmd=$(aws ssm send-command --instance-ids "$id" --document-name AWS-RunShellScript \
         --timeout-seconds "$timeout" --comment "$PREFIX ops" \
         --parameters "$(jq -n --arg s "$script" '{commands: [$s], executionTimeout: ["'"$timeout"'"]}')" \
-        --query Command.CommandId --output text)
+        --query Command.CommandId --output text) || { die "SSM cannot reach $id yet"; return 1; }
+  [ -n "$cmd" ] || { die "SSM send-command returned no id"; return 1; }
   while :; do
-    sleep 3
+    sleep 3; waited=$((waited + 3))
     status=$(aws ssm get-command-invocation --command-id "$cmd" --instance-id "$id" \
              --query Status --output text 2>/dev/null || echo Pending)
-    case "$status" in Pending|InProgress|Delayed) continue ;; esac
+    case "$status" in Pending|InProgress|Delayed) [ "$waited" -lt $((timeout + 120)) ] && continue ;; esac
     break
   done
   aws ssm get-command-invocation --command-id "$cmd" --instance-id "$id" \
     --query '[StandardOutputContent,StandardErrorContent]' --output text
-  [ "$status" = "Success" ] || die "remote command $cmd on $id ended with $status"
+  [ "$status" = "Success" ] || { die "remote command $cmd on $id ended with $status"; return 1; }
 }
 
 # kubectl on the k3s server through SSM (the API is not exposed publicly).

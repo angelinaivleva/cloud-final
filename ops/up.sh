@@ -16,6 +16,9 @@ tf "$TF_DIR" init -input=false -backend-config="bucket=$STATE_BUCKET"
 tf "$TF_DIR" apply -input=false -auto-approve
 log "infrastructure ready after $(elapsed "$start") s; waiting for the k3s server"
 server=$(tf_out k3s_server_instance_id)
-until ssm_run "$server" "k3s kubectl get nodes" 60 >/dev/null 2>&1; do sleep 20; done
+for i in $(seq 1 45); do   # up to ~15 min: first boot installs packages + k3s
+  if (ssm_run "$server" "k3s kubectl get nodes" 60 >/dev/null 2>&1); then break; fi
+  log "k3s server not ready yet ($i/45)"; sleep 20
+done
 if [ -n "${TAG:-}" ]; then "$ROOT/ops/deploy.sh" "$TAG"; fi
 log "platform up in $(elapsed "$start") s  ->  $(tf_out app_url)"
