@@ -70,6 +70,11 @@ data "aws_iam_policy_document" "node" {
     resources = [var.bucket_arns["attachments"]]
   }
   statement {
+    sid       = "ExternalSecretsStoreValidation"
+    actions   = ["ssm:DescribeParameters"]
+    resources = ["*"] # metadata only; values still need GetParameter on the paths above
+  }
+  statement {
     sid       = "AlertmanagerToSns"
     actions   = ["sns:Publish"]
     resources = [var.alerts_topic_arn]
@@ -97,7 +102,7 @@ data "aws_iam_policy_document" "server_extra" {
   }
   statement {
     sid       = "ListBackupsAndArtifacts"
-    actions   = ["s3:ListBucket"]
+    actions   = ["s3:ListBucket", "s3:GetBucketLocation"]
     resources = [var.bucket_arns["backups"], var.bucket_arns["artifacts"]]
   }
   statement {
@@ -137,7 +142,7 @@ data "aws_iam_policy_document" "db" {
   }
   statement {
     sid       = "PgBackRestList"
-    actions   = ["s3:ListBucket"]
+    actions   = ["s3:ListBucket", "s3:GetBucketLocation"]
     resources = [var.bucket_arns["backups"]]
   }
 }

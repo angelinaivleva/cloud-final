@@ -37,3 +37,4 @@ skip-check:
   - CKV_K8S_43    # image digest: tags are immutable in ECR (IMMUTABLE repository)
   - CKV_K8S_15    # imagePullPolicy Always: IfNotPresent is safe with immutable tags
   - CKV_K8S_14    # image tag: k8s/app uses a kustomize placeholder, CD pins the immutable git-SHA tag
+  - CKV_AWS_26    # SNS encryption: CloudWatch alarms and Budgets cannot publish to an aws/sns-encrypted topic; alerts contain no secrets

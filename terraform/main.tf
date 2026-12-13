@@ -25,9 +25,10 @@ module "storage" {
 }
 
 # SNS lives at the root so both IAM (Alertmanager publish) and the alarms can use it.
+# Not encrypted with the AWS-managed aws/sns key on purpose: CloudWatch alarms
+# and AWS Budgets cannot publish to topics using that key (a CMK costs $1/month).
 resource "aws_sns_topic" "alerts" {
-  name              = "${var.prefix}-alerts"
-  kms_master_key_id = "alias/aws/sns"
+  name = "${var.prefix}-alerts"
 }
 
 resource "aws_sns_topic_subscription" "email" {

@@ -2,6 +2,7 @@
 # Expects PREFIX and REGION to be set. Contains no secrets: secrets are read
 # from SSM Parameter Store at boot with the instance role.
 export DEBIAN_FRONTEND=noninteractive
+export NEEDRESTART_MODE=a   # never block on the "restart services?" prompt
 apt-get update -y
 apt-get -y -o Dpkg::Options::=--force-confold upgrade
 apt-get install -y unattended-upgrades jq curl ca-certificates gnupg
