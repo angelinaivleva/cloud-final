@@ -9,7 +9,7 @@
 
 | | |
 |---|---|
-| Student | Angelina Ivleva, ⟨student ID⟩ |
+| Student | Angelina Ivleva, s23069373 |
 | Course / stream | CSS4005 Cloud Infrastructure Construction, ⟨CSS4005-ENG-1 / ENG-2⟩ |
 | Track | AWS, own account (Free plan credits) |
 | Region / zones | eu-central-1 (Frankfurt), eu-central-1a + eu-central-1b |
