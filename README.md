@@ -7,7 +7,7 @@ everything in Terraform, secrets in SSM, CI/CD with security gates, Prometheus/G
 backups that meet RPO 1 h / RTO 30 min, inside a $40/month budget.**
 
 Report: [REPORT.md](REPORT.md) · Architecture: [docs/architecture.md](docs/architecture.md) ·
-ADRs: [docs/adr](docs/adr) · Runbooks: [docs/runbooks.md](docs/runbooks.md)
+ADRs: [docs/adr](docs/adr) · Runbooks: [docs/runbooks.md](docs/runbooks.md) · **Step-by-step deploy guide: [docs/DEPLOY_GUIDE.md](docs/DEPLOY_GUIDE.md)**
 
 ## My variant (applied everywhere)
 | Field | Value | Applied in |

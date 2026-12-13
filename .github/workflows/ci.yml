@@ -127,7 +127,8 @@ jobs:
 
   # ------------------------------------------------------------------ CD (main only)
   build-push:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # main only: a push, or "Run workflow" on main (e.g. after the AWS setup)
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: [lint-test, password-policy, secret-scan, iac-scan, terraform, k8s-validate, dependency-audit, image-scan]
     runs-on: ubuntu-latest
     environment: production

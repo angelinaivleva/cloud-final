@@ -8,12 +8,12 @@ ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
 STATE_BUCKET="$PREFIX-tfstate-$ACCOUNT"
 if ! aws s3api head-bucket --bucket "$STATE_BUCKET" 2>/dev/null; then
   log "bootstrapping the Terraform state bucket"
-  terraform -chdir="$TF_DIR/bootstrap" init -input=false
-  terraform -chdir="$TF_DIR/bootstrap" apply -input=false -auto-approve
+  tf "$TF_DIR/bootstrap" init -input=false
+  tf "$TF_DIR/bootstrap" apply -input=false -auto-approve
 fi
 "$ROOT/ops/bootstrap-secrets.sh"
-terraform -chdir="$TF_DIR" init -input=false -backend-config="bucket=$STATE_BUCKET"
-terraform -chdir="$TF_DIR" apply -input=false -auto-approve
+tf "$TF_DIR" init -input=false -backend-config="bucket=$STATE_BUCKET"
+tf "$TF_DIR" apply -input=false -auto-approve
 log "infrastructure ready after $(elapsed "$start") s; waiting for the k3s server"
 server=$(tf_out k3s_server_instance_id)
 until ssm_run "$server" "k3s kubectl get nodes" 60 >/dev/null 2>&1; do sleep 20; done

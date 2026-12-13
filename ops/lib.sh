@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Shared helpers for every ops script. Source it: . "$(dirname "$0")/lib.sh"
-set -euo pipefail
+# Also safe to source in an interactive shell (". ops/lib.sh" then kctl ...):
+# strict mode and exit-on-error apply to scripts only, so a typo never closes CloudShell.
+[[ $- == *i* ]] || set -euo pipefail
 
 
 PREFIX="${PREFIX:-ci-angelina-ivleva-0834}"
@@ -13,11 +15,21 @@ TF_DIR="$ROOT/terraform"
 export AWS_REGION="$REGION" AWS_DEFAULT_REGION="$REGION"
 
 log()  { printf '\033[1;34m[%s]\033[0m %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
-die()  { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
+die()  { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; if [[ $- == *i* ]]; then return 1; else exit 1; fi; }
 need() { for c in "$@"; do command -v "$c" >/dev/null || die "missing tool: $c"; done; }
 
-tf_out() { terraform -chdir="$TF_DIR" output -raw "$1"; }
-tf_out_json() { terraform -chdir="$TF_DIR" output -json "$1"; }
+# terraform wrapper: with TF_DATA_ROOT set (e.g. in AWS CloudShell, whose 1 GB home
+# is too small for the AWS provider), each stack keeps .terraform under it.
+tf() {
+  local dir="$1"; shift
+  if [ -n "${TF_DATA_ROOT:-}" ]; then
+    TF_DATA_DIR="$TF_DATA_ROOT/$(basename "$dir")" terraform -chdir="$dir" "$@"
+  else
+    terraform -chdir="$dir" "$@"
+  fi
+}
+tf_out() { tf "$TF_DIR" output -raw "$1"; }
+tf_out_json() { tf "$TF_DIR" output -json "$1"; }
 
 # Instance id by Role / Node tag (works even without local Terraform state).
 instance_by_tag() { # instance_by_tag Role k3s-server   |  instance_by_tag Node pg_a
