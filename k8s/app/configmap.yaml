@@ -1,0 +1,20 @@
+# Non-secret settings. Secrets come from SSM Parameter Store via External Secrets.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ci-angelina-ivleva-0834-helpdesk-config
+data:
+  APP_NAME: "IT Helpdesk Tickets"          # variant theme: items are helpdesk tickets
+  APP_OWNER: "Angelina Ivleva (s23069373)"
+  APP_VERSION: "__APP_VERSION__"
+  GIT_SHA: "__GIT_SHA__"
+  # ${DB_PASSWORD} is filled in by the app from the secret (URL-encoded)
+  DB_URL: "postgresql+psycopg://app_rw:${DB_PASSWORD}@db-primary.ci-angelina-ivleva-0834.internal:5432/helpdesk?sslmode=require&connect_timeout=3"
+  STORAGE_BACKEND: "s3"
+  BUCKET: "ci-angelina-ivleva-0834-attachments"
+  AWS_REGION: "eu-central-1"
+  AWS_DEFAULT_REGION: "eu-central-1"
+  LOG_LEVEL: "INFO"
+  LOG_FORMAT: "json"
+  PASSWORD_MIN_LENGTH: "15"                # variant password_min_length
+  PRESIGN_TTL_SECONDS: "300"

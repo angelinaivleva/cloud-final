@@ -1,0 +1,123 @@
+#!/bin/bash
+# Self-hosted ClickHouse analytics node for ${prefix} (variant: clickhouse_required = yes).
+set -euo pipefail
+exec > >(tee -a /var/log/${prefix}-bootstrap.log) 2>&1
+PREFIX="${prefix}"
+REGION="${region}"
+
+${hardening}
+
+# ---- separate encrypted data volume
+VOL="${data_volume_id}"
+DEV="/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_$${VOL//-/}"
+for i in $(seq 1 60); do [ -e "$DEV" ] && break; sleep 5; done
+blkid "$DEV" >/dev/null 2>&1 || mkfs.ext4 -L chdata "$DEV"
+install -d /var/lib/clickhouse
+UUID=$(blkid -s UUID -o value "$DEV")
+grep -q "$UUID" /etc/fstab || echo "UUID=$UUID /var/lib/clickhouse ext4 defaults,noatime,nofail 0 2" >> /etc/fstab
+mountpoint -q /var/lib/clickhouse || mount /var/lib/clickhouse
+
+# ---- official ClickHouse apt repository (stable)
+curl -fsSL https://packages.clickhouse.com/rpm/lts/repodata/repomd.xml.key | gpg --dearmor -o /usr/share/keyrings/clickhouse-keyring.gpg
+echo "deb [signed-by=/usr/share/keyrings/clickhouse-keyring.gpg] https://packages.clickhouse.com/deb stable main" > /etc/apt/sources.list.d/clickhouse.list
+apt-get update -y
+apt-get install -y -o Dpkg::Options::=--force-confold clickhouse-server clickhouse-client prometheus-node-exporter
+
+DEFAULT_PW=$(ssm_get clickhouse/default_password)
+APP_PW=$(ssm_get clickhouse/analytics_password)
+ANALYST_PW=$(ssm_get clickhouse/analyst_password)
+sha() { printf '%s' "$1" | sha256sum | cut -d' ' -f1; }
+
+cat > /etc/clickhouse-server/config.d/90-${prefix}.xml <<'XML'
+<clickhouse>
+  <listen_host>0.0.0.0</listen_host>
+  <!-- small VM: keep memory in check -->
+  <max_server_memory_usage_to_ram_ratio>0.75</max_server_memory_usage_to_ram_ratio>
+  <mark_cache_size>268435456</mark_cache_size>
+  <prometheus>
+    <endpoint>/metrics</endpoint>
+    <port>9363</port>
+    <metrics>true</metrics>
+    <events>true</events>
+    <asynchronous_metrics>true</asynchronous_metrics>
+  </prometheus>
+  <!-- S3 backups use the instance role, never static keys -->
+  <s3><use_environment_credentials>true</use_environment_credentials></s3>
+  <backups>
+    <allowed_path>/var/lib/clickhouse/backups/</allowed_path>
+  </backups>
+  <!-- variant password policy: min ${password_min_length} chars + a symbol -->
+  <password_complexity>
+    <rule><pattern>.{${password_min_length}}</pattern><message>be at least ${password_min_length} characters long</message></rule>
+    <rule><pattern>[^a-zA-Z0-9]</pattern><message>contain at least 1 special character</message></rule>
+    <rule><pattern>\p{Lu}</pattern><message>contain at least 1 uppercase character</message></rule>
+    <rule><pattern>\p{N}</pattern><message>contain at least 1 numeric character</message></rule>
+  </password_complexity>
+</clickhouse>
+XML
+
+umask 027
+cat > /etc/clickhouse-server/users.d/90-default.xml <<XML
+<clickhouse>
+  <users>
+    <default>
+      <password remove="1"/>
+      <password_sha256_hex>$(sha "$DEFAULT_PW")</password_sha256_hex>
+      <networks><ip>::1</ip><ip>127.0.0.1</ip></networks>
+      <access_management>1</access_management>
+    </default>
+  </users>
+</clickhouse>
+XML
+chgrp clickhouse /etc/clickhouse-server/users.d/90-default.xml
+umask 022
+chown -R clickhouse:clickhouse /var/lib/clickhouse
+
+systemctl enable clickhouse-server
+systemctl restart clickhouse-server
+until clickhouse-client --password "$DEFAULT_PW" -q 'SELECT 1' >/dev/null 2>&1; do sleep 2; done
+
+# Users are created with SQL so the password_complexity rules are enforced.
+clickhouse-client --password "$DEFAULT_PW" --multiquery <<SQL
+CREATE DATABASE IF NOT EXISTS helpdesk;
+CREATE USER IF NOT EXISTS analytics IDENTIFIED WITH sha256_password BY '$APP_PW'
+  HOST IP '${app_cidrs[0]}', IP '${app_cidrs[1]}';
+GRANT CREATE TABLE, INSERT, SELECT ON helpdesk.* TO analytics;
+CREATE SETTINGS PROFILE IF NOT EXISTS readonly_profile SETTINGS readonly = 1;
+CREATE USER IF NOT EXISTS analyst IDENTIFIED WITH sha256_password BY '$ANALYST_PW'
+  HOST IP '${app_cidrs[0]}', IP '${app_cidrs[1]}' SETTINGS PROFILE readonly_profile;
+GRANT SELECT ON helpdesk.* TO analyst;
+SQL
+unset APP_PW ANALYST_PW
+
+# ---- nightly backup to S3 (expired by the bucket lifecycle after ${backup_retention_days} days)
+umask 077
+printf '%s' "$DEFAULT_PW" > /root/.ch_default_pw
+umask 022
+unset DEFAULT_PW
+cat > /usr/local/bin/ch-backup <<'SH'
+#!/bin/bash
+set -euo pipefail
+TS=$(date -u +%Y%m%dT%H%M%SZ)
+clickhouse-client --password "$(cat /root/.ch_default_pw)" -q \
+  "BACKUP DATABASE helpdesk TO S3('https://${backups_bucket}.s3.${region}.amazonaws.com/clickhouse/$TS')"
+echo "clickhouse_last_backup_timestamp_seconds $(date +%s)" > /var/lib/prometheus/node-exporter/clickhouse_backup.prom
+SH
+chmod 0700 /usr/local/bin/ch-backup
+cat > /etc/systemd/system/ch-backup.service <<'UNIT'
+[Unit]
+Description=ClickHouse backup to S3
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/ch-backup
+UNIT
+cat > /etc/systemd/system/ch-backup.timer <<'UNIT'
+[Timer]
+OnCalendar=*-*-* 01:30:00 UTC
+Persistent=true
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now ch-backup.timer prometheus-node-exporter
+echo "clickhouse ready"

@@ -1,0 +1,10 @@
+# Stage 1 of a deploy: platform Helm charts, installed by the k3s Helm controller.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespaces.yaml
+  - external-secrets.yaml
+  - kube-prometheus-stack.yaml
+  - loki.yaml
+  - alloy.yaml
+  - node-termination-handler.yaml

@@ -1,0 +1,23 @@
+# Stage 2 of a deploy: needs the CRDs installed by stage 1.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - clustersecretstore.yaml
+  - grafana-admin.yaml
+configMapGenerator:
+  - name: dashboard-helpdesk
+    namespace: monitoring
+    files:
+      - dashboards/helpdesk-app.json
+    options:
+      disableNameSuffixHash: true
+      labels:
+        grafana_dashboard: "1"
+  - name: dashboard-database
+    namespace: monitoring
+    files:
+      - dashboards/database.json
+    options:
+      disableNameSuffixHash: true
+      labels:
+        grafana_dashboard: "1"

@@ -86,3 +86,10 @@ def test_secrets_from_files(tmp_path, monkeypatch):
     assert s.secret_key == GOOD_KEY
     assert s.db_url == "postgresql+psycopg://app_rw:p%40ss%2Fword@db:5432/campus"
     assert s.db_engine == "postgresql"
+
+
+def test_attachment_url_local_backend_is_501(client):
+    item_id = client.post("/api/items", json={"title": "t"}).json()["id"]
+    assert client.get(f"/api/items/{item_id}/attachment-url").status_code == 404
+    client.post(f"/api/items/{item_id}/attachment", files={"file": ("a.txt", b"x", "text/plain")})
+    assert client.get(f"/api/items/{item_id}/attachment-url").status_code == 501

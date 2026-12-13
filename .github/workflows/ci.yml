@@ -1,17 +1,29 @@
-# Starting point only: lint + tests. Extending it (build, security scans,
-# push to a registry, deploy, rollback) is part of your project.
-name: ci
+# CI/CD for ci-angelina-ivleva-0834 (IT helpdesk tickets).
+# Every push / PR: lint, tests, variant password policy, secret scan, IaC scan,
+# Terraform fmt+validate, manifest validation, dependency audit, image build+scan.
+# Push to main: if ALL checks pass -> build multi-arch image, push to ECR with an
+# immutable git-SHA tag, deploy to k3s (readiness-gated, auto rollback), smoke test.
+name: ci-cd
 
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PREFIX: ci-angelina-ivleva-0834
+  AWS_REGION: ${{ vars.AWS_REGION || 'eu-central-1' }}
+
 jobs:
-  test:
+  lint-test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -23,3 +35,166 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - run: ruff check . && ruff format --check .
       - run: pytest -q
+
+  password-policy:
+    # variant: password_min_length = 15, password_require_symbol = yes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - run: pytest -v tests/test_variant_policy.py
+      - name: policy values are the same everywhere
+        run: |
+          grep -q 'default     = 15' terraform/variables.tf
+          grep -q 'PASSWORD_MIN_LENGTH: "15"' k8s/app/configmap.yaml
+          grep -q 'credcheck.password_min_special' terraform/templates/postgres.sh.tftpl
+          grep -q 'password_complexity' terraform/templates/clickhouse.sh.tftpl
+
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # scan the whole history, not only the last commit
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  iac-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install checkov
+      - name: checkov (Terraform, Kubernetes, Dockerfile)
+        run: checkov -d . --config-file .checkov.yaml
+      - name: shellcheck (ops scripts)
+        run: pip install shellcheck-py && shellcheck -S warning -x ops/*.sh
+
+  terraform:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - run: terraform fmt -check -recursive terraform
+      - run: terraform -chdir=terraform init -backend=false -input=false && terraform -chdir=terraform validate
+      - run: terraform -chdir=terraform/bootstrap init -backend=false -input=false && terraform -chdir=terraform/bootstrap validate
+
+  k8s-validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: install kustomize + kubeconform
+        run: |
+          curl -sSL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv5.7.1/kustomize_v5.7.1_linux_amd64.tar.gz" | tar xz -C /usr/local/bin
+          curl -sSL https://github.com/yannh/kubeconform/releases/latest/download/kubeconform-linux-amd64.tar.gz | tar xz -C /usr/local/bin kubeconform
+      - name: render and validate (incl. CRDs)
+        run: |
+          for d in k8s/app k8s/platform/charts k8s/platform/config; do
+            kustomize build "$d" | kubeconform -strict -summary -kubernetes-version 1.33.0 \
+              -schema-location default \
+              -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+          done
+      - name: variant values in manifests
+        run: |
+          grep -q 'averageUtilization: 50' k8s/app/hpa.yaml
+          grep -q '> 20' k8s/app/prometheusrule.yaml
+          grep -q '> 60' k8s/app/prometheusrule.yaml
+
+  dependency-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pip-audit && pip-audit -r requirements.txt --strict
+
+  image-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t helpdesk:ci .
+      - name: Trivy image scan (fail on fixable HIGH/CRITICAL)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest \
+            image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --format table helpdesk:ci
+
+  # ------------------------------------------------------------------ CD (main only)
+  build-push:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [lint-test, password-policy, secret-scan, iac-scan, terraform, k8s-validate, dependency-audit, image-scan]
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write # GitHub OIDC -> AWS role, no stored access keys
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: meta
+        run: echo "tag=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: build + push (arm64 for the Graviton nodes, amd64 for laptops)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/arm64,linux/amd64
+          push: true
+          provenance: false
+          tags: ${{ steps.ecr.outputs.registry }}/${{ env.PREFIX }}/helpdesk:${{ steps.meta.outputs.tag }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: ECR scan-on-push result
+        run: |
+          aws ecr wait image-scan-complete --repository-name "$PREFIX/helpdesk" --image-id imageTag=${{ steps.meta.outputs.tag }} || true
+          aws ecr describe-image-scan-findings --repository-name "$PREFIX/helpdesk" --image-id imageTag=${{ steps.meta.outputs.tag }} \
+            --query 'imageScanFindings.findingSeverityCounts' --output table || true
+
+  deploy:
+    needs: build-push
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: install kustomize
+        run: curl -sSL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv5.7.1/kustomize_v5.7.1_linux_amd64.tar.gz" | tar xz -C /usr/local/bin
+      - name: deploy (readiness-gated; the server rolls back if pods never get Ready)
+        env:
+          GIT_SHA: ${{ github.sha }}
+          APP_VERSION: ${{ needs.build-push.outputs.tag }}
+          CHANGE_CAUSE: "ci run ${{ github.run_id }} sha ${{ github.sha }}"
+        run: ops/deploy.sh "${{ needs.build-push.outputs.tag }}"
+      - name: smoke test through the ALB
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+        run: |
+          for i in $(seq 1 30); do
+            sha=$(curl -sk --max-time 5 "$APP_URL/info" | jq -r .git_sha || true)
+            [ "$sha" = "${{ github.sha }}" ] && { echo "live: $sha"; exit 0; }
+            sleep 10
+          done
+          echo "new version not serving"; exit 1
+      - name: roll back on failure
+        if: failure()
+        run: ops/rollback.sh

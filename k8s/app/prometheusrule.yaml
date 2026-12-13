@@ -1,0 +1,85 @@
+# Alert rules with the variant thresholds:
+#   alert_cpu_pct = 60, alert_5xx_per_min = 20, rpo = 1 h
+# Alertmanager sends them to the SNS topic ci-angelina-ivleva-0834-alerts.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: ci-angelina-ivleva-0834-alerts
+  labels:
+    release: kube-prometheus-stack
+spec:
+  groups:
+    - name: ci-angelina-ivleva-0834.app
+      rules:
+        - alert: HelpdeskHigh5xxRate
+          expr: sum(increase(http_requests_total{namespace="ci-angelina-ivleva-0834",status=~"5.."}[1m])) > 20
+          for: 1m
+          labels: { severity: critical }
+          annotations:
+            summary: "More than 20 HTTP 5xx per minute ({{ $value | humanize }})"
+            runbook: "docs/runbooks.md#5xx"
+        - alert: HelpdeskHighLatencyP95
+          expr: histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{namespace="ci-angelina-ivleva-0834"}[5m]))) > 0.5
+          for: 5m
+          labels: { severity: warning }
+          annotations:
+            summary: "p95 latency above 500 ms"
+        - alert: HelpdeskNoReadyPods
+          expr: kube_deployment_status_replicas_available{namespace="ci-angelina-ivleva-0834",deployment="ci-angelina-ivleva-0834-helpdesk"} < 1
+          for: 1m
+          labels: { severity: critical }
+          annotations:
+            summary: "No ready helpdesk pod"
+        - alert: HelpdeskHpaAtMax
+          expr: kube_horizontalpodautoscaler_status_current_replicas{namespace="ci-angelina-ivleva-0834"} >= kube_horizontalpodautoscaler_spec_max_replicas{namespace="ci-angelina-ivleva-0834"}
+          for: 10m
+          labels: { severity: warning }
+          annotations:
+            summary: "HPA has been at maxReplicas for 10 minutes: add nodes or raise the limit"
+    - name: ci-angelina-ivleva-0834.nodes
+      rules:
+        - alert: NodeCpuAbove60
+          expr: 100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m]))) > 60
+          for: 5m
+          labels: { severity: warning }
+          annotations:
+            summary: "CPU on {{ $labels.instance }} above 60 % ({{ $value | humanize }} %)"
+        - alert: NodeDiskAlmostFull
+          expr: 100 * (1 - node_filesystem_avail_bytes{fstype=~"ext4|xfs"} / node_filesystem_size_bytes{fstype=~"ext4|xfs"}) > 85
+          for: 10m
+          labels: { severity: warning }
+          annotations:
+            summary: "Disk {{ $labels.mountpoint }} on {{ $labels.instance }} above 85 %"
+    - name: ci-angelina-ivleva-0834.database
+      rules:
+        - alert: PostgresDown
+          expr: pg_up == 0 or up{job="postgres"} == 0
+          for: 1m
+          labels: { severity: critical }
+          annotations:
+            summary: "PostgreSQL on {{ $labels.instance }} is down"
+        - alert: PostgresReplicationLag
+          expr: pg_replication_lag_seconds > 300
+          for: 5m
+          labels: { severity: warning }
+          annotations:
+            summary: "Replica is {{ $value | humanizeDuration }} behind the primary"
+        - alert: PostgresWalArchiveStale
+          # RPO 1 h: WAL must reach S3 well within an hour (archive_timeout = 5 min)
+          expr: pg_stat_archiver_last_archive_age > 3600 and on(instance) pg_replication_is_replica == 0
+          for: 5m
+          labels: { severity: critical }
+          annotations:
+            summary: "No WAL archived to S3 for over 1 h: RPO at risk"
+        - alert: PostgresBackupStale
+          expr: time() - max(pgbackrest_last_success_timestamp_seconds) > 2 * 3600
+          for: 10m
+          labels: { severity: critical }
+          annotations:
+            summary: "No successful pgBackRest backup for over 2 h"
+        - alert: ClickHouseDown
+          expr: up{job="clickhouse"} == 0
+          for: 2m
+          labels: { severity: warning }
+          annotations:
+            summary: "ClickHouse analytics node unreachable (app keeps working, events are dropped)"

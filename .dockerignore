@@ -14,3 +14,12 @@ deploy
 *.md
 Makefile
 compose.yaml
+terraform
+k8s
+ops
+docs
+evidence
+dist
+report
+.checkov.yaml
+.gitleaks.toml

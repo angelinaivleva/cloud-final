@@ -1,0 +1,238 @@
+#!/bin/bash
+# Self-hosted PostgreSQL ${pg_version} node "${node_name}" for ${prefix}.
+# Initial role: ${initial_role} (primary in the first AZ, streaming replica in the second).
+set -euo pipefail
+exec > >(tee -a /var/log/${prefix}-bootstrap.log) 2>&1
+PREFIX="${prefix}"
+REGION="${region}"
+
+${hardening}
+
+PGV=${pg_version}
+PGDATA=/var/lib/postgresql/$PGV/main
+NODE=${node_name}
+PEER_SLOT=${peer_slot}
+
+# ---- 1. separate encrypted EBS data volume, mounted before PostgreSQL is installed
+VOL="${data_volume_id}"
+DEV="/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_$${VOL//-/}"
+for i in $(seq 1 60); do [ -e "$DEV" ] && break; echo "waiting for $DEV"; sleep 5; done
+if ! blkid "$DEV" >/dev/null 2>&1; then mkfs.ext4 -L pgdata "$DEV"; fi
+install -d /var/lib/postgresql
+UUID=$(blkid -s UUID -o value "$DEV")
+grep -q "$UUID" /etc/fstab || echo "UUID=$UUID /var/lib/postgresql ext4 defaults,noatime,nofail 0 2" >> /etc/fstab
+mountpoint -q /var/lib/postgresql || mount /var/lib/postgresql
+
+# ---- 2. packages from the official PGDG repository
+install -d /usr/share/postgresql-common/pgdg /etc/postgresql-common
+curl -fsSo /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" > /etc/apt/sources.list.d/pgdg.list
+echo "create_main_cluster = false" > /etc/postgresql-common/createcluster.conf
+apt-get update -y
+apt-get install -y -o Dpkg::Options::=--force-confold postgresql-$PGV pgbackrest ssl-cert \
+  prometheus-node-exporter prometheus-postgres-exporter
+CREDCHECK=1
+apt-get install -y postgresql-$PGV-credcheck || CREDCHECK=0
+chown postgres:postgres /var/lib/postgresql
+
+ADMIN_PW=$(ssm_get db/admin_password)
+RW_PW=$(ssm_get db/app_rw_password)
+RO_PW=$(ssm_get db/app_ro_password)
+REPL_PW=$(ssm_get db/replication_password)
+MON_PW=$(ssm_get db/monitor_password)
+CIPHER=$(ssm_get pgbackrest/cipher_pass)
+export ADMIN_PW RW_PW RO_PW REPL_PW MON_PW
+
+# ---- 3. pgBackRest -> S3 (instance role credentials, client-side encryption)
+install -d -m 0750 -o postgres -g postgres /etc/pgbackrest /var/log/pgbackrest /var/spool/pgbackrest
+umask 027
+cat > /etc/pgbackrest/pgbackrest.conf <<CONF
+[global]
+repo1-type=s3
+repo1-s3-bucket=${backups_bucket}
+repo1-s3-region=${region}
+repo1-s3-endpoint=s3.${region}.amazonaws.com
+repo1-s3-key-type=auto
+repo1-path=/pgbackrest
+repo1-retention-full-type=time
+repo1-retention-full=${backup_retention_days}
+repo1-cipher-type=aes-256-cbc
+repo1-cipher-pass=$CIPHER
+compress-type=zst
+start-fast=y
+process-max=1
+log-level-console=info
+log-level-file=detail
+
+[main]
+pg1-path=$PGDATA
+CONF
+chown postgres:postgres /etc/pgbackrest/pgbackrest.conf
+chmod 0640 /etc/pgbackrest/pgbackrest.conf
+umask 022
+
+# ---- 4. create or adopt the cluster
+if [ "${initial_role}" = "replica" ] && [ ! -f "$PGDATA/PG_VERSION" ]; then
+  until pg_isready -h ${primary_ip} -p 5432 -q; do echo "waiting for primary ${primary_ip}"; sleep 10; done
+  sleep 20 # let the primary finish creating roles and slots
+  install -d -o postgres -g postgres -m 0700 "$PGDATA"
+  sudo -u postgres env PGPASSWORD="$REPL_PW" pg_basebackup \
+    -d "host=${primary_ip} user=replicator sslmode=require application_name=$NODE" \
+    -D "$PGDATA" -X stream -R -S "$NODE" -c fast -P
+fi
+
+NEW_CLUSTER=0
+if [ ! -f "$PGDATA/PG_VERSION" ]; then
+  NEW_CLUSTER=1
+  pg_createcluster $PGV main -- --data-checksums --auth-local=peer --auth-host=scram-sha-256
+else
+  [ -d /etc/postgresql/$PGV/main ] || pg_createcluster $PGV main   # adopt existing data dir
+fi
+
+CONF_D=/etc/postgresql/$PGV/main/conf.d
+install -d -o postgres -g postgres $CONF_D
+if [ "$CREDCHECK" = 1 ]; then
+  POLICY="shared_preload_libraries = 'credcheck,pg_stat_statements'
+credcheck.password_min_length = ${password_min_length}
+credcheck.password_min_special = ${password_min_special}
+credcheck.password_min_upper = 1
+credcheck.password_min_lower = 1
+credcheck.password_min_digit = 1
+credcheck.password_contain_username = off"
+else
+  # fallback: built-in passwordcheck (length + letters/non-letters only)
+  POLICY="shared_preload_libraries = 'passwordcheck,pg_stat_statements'
+passwordcheck.min_password_length = ${password_min_length}"
+fi
+cat > $CONF_D/90-${prefix}.conf <<CONF
+# managed by user-data (${prefix})
+listen_addresses = '*'
+ssl = on
+password_encryption = 'scram-sha-256'
+max_connections = 100
+shared_buffers = 128MB
+wal_level = replica
+max_wal_senders = 10
+max_replication_slots = 10
+wal_keep_size = 512MB
+hot_standby = on
+hot_standby_feedback = on
+# RPO 1 h: WAL is shipped to S3 at least every 5 minutes, and streamed
+# continuously to the replica in the other AZ.
+archive_mode = on
+archive_command = 'pgbackrest --stanza=main archive-push %p'
+archive_timeout = 300
+log_connections = on
+log_disconnections = on
+log_line_prefix = '%m [%p] %q%u@%d/%a '
+$POLICY
+CONF
+chown postgres:postgres $CONF_D/90-${prefix}.conf
+
+cat > /etc/postgresql/$PGV/main/pg_hba.conf <<HBA
+# TYPE  DATABASE     USER            ADDRESS              METHOD
+local   all          postgres                             peer
+local   all          all                                  peer
+host    postgres     monitor         127.0.0.1/32         scram-sha-256
+%{ for c in app_cidrs ~}
+hostssl helpdesk     app_rw,app_ro,admin ${c}             scram-sha-256
+%{ endfor ~}
+%{ for c in data_cidrs ~}
+hostssl replication  replicator      ${c}                 scram-sha-256
+hostssl postgres     replicator      ${c}                 scram-sha-256
+%{ endfor ~}
+host    all          all             0.0.0.0/0            reject
+HBA
+
+systemctl enable postgresql@$PGV-main
+systemctl restart postgresql@$PGV-main
+until sudo -u postgres pg_isready -q; do sleep 2; done
+
+# ---- 5. roles, database, slot (only on a brand-new primary)
+if [ "${initial_role}" = "primary" ] && [ "$NEW_CLUSTER" = 1 ]; then
+  sudo -u postgres --preserve-env=ADMIN_PW,RW_PW,RO_PW,REPL_PW,MON_PW psql -v ON_ERROR_STOP=1 <<'SQL'
+\getenv admin_pw ADMIN_PW
+\getenv rw_pw RW_PW
+\getenv ro_pw RO_PW
+\getenv repl_pw REPL_PW
+\getenv mon_pw MON_PW
+SET password_encryption = 'scram-sha-256';
+CREATE ROLE admin      LOGIN CREATEROLE CREATEDB PASSWORD :'admin_pw';
+CREATE ROLE app_rw     LOGIN CONNECTION LIMIT 50 PASSWORD :'rw_pw';
+CREATE ROLE app_ro     LOGIN CONNECTION LIMIT 10 PASSWORD :'ro_pw';
+CREATE ROLE replicator LOGIN REPLICATION        PASSWORD :'repl_pw';
+CREATE ROLE monitor    LOGIN CONNECTION LIMIT 5 PASSWORD :'mon_pw';
+GRANT pg_monitor TO monitor;
+CREATE DATABASE helpdesk OWNER admin;
+\c helpdesk
+REVOKE ALL ON DATABASE helpdesk FROM PUBLIC;
+GRANT CONNECT ON DATABASE helpdesk TO admin, app_rw, app_ro;
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+GRANT USAGE, CREATE ON SCHEMA public TO admin;
+-- the app creates its "items" (tickets) table on startup, so app_rw needs CREATE
+GRANT USAGE, CREATE ON SCHEMA public TO app_rw;
+GRANT USAGE ON SCHEMA public TO app_ro;
+ALTER DEFAULT PRIVILEGES FOR ROLE app_rw IN SCHEMA public GRANT SELECT ON TABLES TO app_ro;
+ALTER DEFAULT PRIVILEGES FOR ROLE admin  IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO app_rw;
+ALTER DEFAULT PRIVILEGES FOR ROLE admin  IN SCHEMA public GRANT SELECT ON TABLES TO app_ro;
+SQL
+  sudo -u postgres psql -v ON_ERROR_STOP=1 -c "SELECT pg_create_physical_replication_slot('$PEER_SLOT')"
+  sudo -u postgres pgbackrest --stanza=main stanza-create
+  sudo -u postgres pgbackrest --stanza=main check
+  sudo -u postgres pgbackrest --stanza=main --type=full backup
+fi
+unset ADMIN_PW RW_PW RO_PW REPL_PW
+
+# ---- 6. scheduled backups (run only where the node is currently primary)
+cat > /usr/local/bin/pg-backup <<'SH'
+#!/bin/bash
+# usage: pg-backup full|diff|incr  -- no-op on a standby
+set -euo pipefail
+TYPE=$${1:-incr}
+PROM=/var/lib/prometheus/node-exporter/pgbackrest_$TYPE.prom
+if [ "$(sudo -u postgres psql -Atc 'select pg_is_in_recovery()')" = "t" ]; then echo "standby: skip"; exit 0; fi
+start=$(date +%s)
+sudo -u postgres pgbackrest --stanza=main --type="$TYPE" backup
+end=$(date +%s)
+printf 'pgbackrest_last_success_timestamp_seconds{type="%s"} %s\npgbackrest_last_duration_seconds{type="%s"} %s\n' \
+  "$TYPE" "$end" "$TYPE" "$((end-start))" > "$PROM.tmp"
+mv "$PROM.tmp" "$PROM"
+SH
+chmod 0750 /usr/local/bin/pg-backup
+for t in full incr; do
+cat > /etc/systemd/system/pg-backup-$t.service <<UNIT
+[Unit]
+Description=pgBackRest $t backup to S3
+After=postgresql@$PGV-main.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/pg-backup $t
+UNIT
+done
+cat > /etc/systemd/system/pg-backup-full.timer <<'UNIT'
+[Timer]
+OnCalendar=*-*-* 01:00:00 UTC
+Persistent=true
+[Install]
+WantedBy=timers.target
+UNIT
+cat > /etc/systemd/system/pg-backup-incr.timer <<'UNIT'
+[Timer]
+OnCalendar=*-*-* *:30:00 UTC
+Persistent=true
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now pg-backup-full.timer pg-backup-incr.timer
+
+# ---- 7. exporters (scraped by Prometheus in the cluster; SG allows the nodes only)
+umask 027
+echo "DATA_SOURCE_NAME=\"postgresql://monitor:$(python3 -c 'import os,urllib.parse;print(urllib.parse.quote(os.environ["MON_PW"],safe=""))')@127.0.0.1:5432/postgres?sslmode=disable\"" \
+  > /etc/default/prometheus-postgres-exporter
+chgrp prometheus /etc/default/prometheus-postgres-exporter
+umask 022
+unset MON_PW
+systemctl restart prometheus-postgres-exporter prometheus-node-exporter
+
+echo "postgres node $NODE ready (${initial_role})"

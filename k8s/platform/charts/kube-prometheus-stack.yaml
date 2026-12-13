@@ -1,0 +1,107 @@
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: kube-prometheus-stack
+  namespace: kube-system
+spec:
+  repo: https://prometheus-community.github.io/helm-charts
+  chart: kube-prometheus-stack
+  targetNamespace: monitoring
+  valuesContent: |-
+    fullnameOverride: kps
+    # k3s embeds these components in one process: don't scrape them separately
+    kubeEtcd: { enabled: false }
+    kubeScheduler: { enabled: false }
+    kubeControllerManager: { enabled: false }
+    kubeProxy: { enabled: false }
+    defaultRules:
+      rules:
+        etcd: false
+        kubeSchedulerAlerting: false
+        kubeSchedulerRecording: false
+        kubeControllerManager: false
+        kubeProxy: false
+    prometheus:
+      prometheusSpec:
+        retention: 7d
+        retentionSize: 4GB
+        scrapeInterval: 15s
+        serviceMonitorSelectorNilUsesHelmValues: false
+        podMonitorSelectorNilUsesHelmValues: false
+        ruleSelectorNilUsesHelmValues: false
+        resources:
+          requests: { cpu: 100m, memory: 400Mi }
+          limits: { memory: 700Mi }
+        # the database and analytics VMs live outside the cluster
+        additionalScrapeConfigs:
+          - job_name: postgres
+            static_configs:
+              - targets: ["pg-a.ci-angelina-ivleva-0834.internal:9187", "pg-b.ci-angelina-ivleva-0834.internal:9187"]
+          - job_name: db-node
+            static_configs:
+              - targets:
+                  - pg-a.ci-angelina-ivleva-0834.internal:9100
+                  - pg-b.ci-angelina-ivleva-0834.internal:9100
+                  - clickhouse.ci-angelina-ivleva-0834.internal:9100
+          - job_name: clickhouse
+            static_configs:
+              - targets: ["clickhouse.ci-angelina-ivleva-0834.internal:9363"]
+    alertmanager:
+      alertmanagerSpec:
+        resources:
+          requests: { cpu: 10m, memory: 48Mi }
+      config:
+        route:
+          receiver: sns
+          group_by: ["alertname"]
+          group_wait: 30s
+          group_interval: 5m
+          repeat_interval: 4h
+          routes:
+            - receiver: "null"
+              matchers: ['alertname =~ "Watchdog|InfoInhibitor"']
+        receivers:
+          - name: "null"
+          - name: sns
+            sns_configs:
+              - topic_arn: arn:aws:sns:__AWS_REGION__:__AWS_ACCOUNT_ID__:ci-angelina-ivleva-0834-alerts
+                send_resolved: true
+                sigv4:
+                  region: __AWS_REGION__
+                subject: '[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }}'
+    grafana:
+      admin:
+        existingSecret: grafana-admin
+        userKey: admin-user
+        passwordKey: admin-password
+      grafana.ini:
+        server:
+          root_url: "%(protocol)s://%(domain)s/grafana/"
+          serve_from_sub_path: true
+        auth.anonymous:
+          enabled: false
+      ingress:
+        enabled: true
+        ingressClassName: traefik
+        path: /grafana
+        pathType: Prefix
+        hosts: []
+      additionalDataSources:
+        - name: Loki
+          uid: loki
+          type: loki
+          access: proxy
+          url: http://loki.monitoring.svc:3100
+      sidecar:
+        dashboards:
+          enabled: true
+          searchNamespace: ALL
+      resources:
+        requests: { cpu: 20m, memory: 128Mi }
+        limits: { memory: 256Mi }
+    kube-state-metrics:
+      resources:
+        requests: { cpu: 10m, memory: 48Mi }
+    prometheus-node-exporter:
+      resources:
+        requests: { cpu: 10m, memory: 24Mi }
