@@ -11,7 +11,7 @@ egress for packages, SSM, ECR and S3. Two NAT gateways cost about
 ## Decision
 - Subnets from 10.170.0.0/16: public `10.170.0.0/24`,`10.170.1.0/24`; app
   `10.170.10.0/24`,`10.170.11.0/24`; data `10.170.20.0/24`,`10.170.21.0/24`.
-- One **NAT instance** (`t4g.nano`, Amazon Linux 2023, iptables MASQUERADE,
+- One **NAT instance** (`t4g.nano`, Ubuntu 24.04, iptables MASQUERADE,
   source/dest check off) in public-a; both private tiers route 0.0.0.0/0 to it.
 - **S3 gateway endpoint** (free) so backups and ECR layers bypass the NAT.
 - Layer 1: security groups chained by reference (alb → node → db/ch).
