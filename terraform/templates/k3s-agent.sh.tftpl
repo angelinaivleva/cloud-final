@@ -21,6 +21,9 @@ cat > /etc/rancher/k3s/config.yaml <<CFG
 node-label:
   - topology.kubernetes.io/zone=$AZ
   - ${prefix}/role=agent
+kubelet-arg:              # keep memory for the OS and the SSM agent
+  - system-reserved=memory=250Mi
+  - eviction-hard=memory.available<150Mi
 CFG
 
 curl -sfL https://get.k3s.io | INSTALL_K3S_CHANNEL="${k3s_channel}" K3S_URL="${server_url}" K3S_TOKEN="$K3S_TOKEN" sh -s - agent
