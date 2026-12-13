@@ -97,6 +97,12 @@ fi
 
 CONF_D=/etc/postgresql/$PGV/main/conf.d
 install -d -o postgres -g postgres $CONF_D
+# Our createcluster.conf (create_main_cluster = false) replaces the Debian default,
+# which is what normally adds include_dir = 'conf.d'. Add it explicitly, or none of
+# the settings below (listen_addresses, archive_mode, ...) would be read.
+PGCONF=/etc/postgresql/$PGV/main/postgresql.conf
+grep -Eq "^[[:space:]]*include_dir[[:space:]]*=[[:space:]]*'conf\.d'" $PGCONF \
+  || echo "include_dir = 'conf.d'" >> $PGCONF
 if [ "$CREDCHECK" = 1 ]; then
   POLICY="shared_preload_libraries = 'credcheck,pg_stat_statements'
 credcheck.password_min_length = ${password_min_length}
