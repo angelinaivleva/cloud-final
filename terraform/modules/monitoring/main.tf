@@ -164,7 +164,7 @@ resource "aws_budgets_budget" "monthly" {
 
 # ---------- daily EBS snapshots of every DB data volume, kept 14 days ----------
 resource "aws_dlm_lifecycle_policy" "db" {
-  description        = "${var.prefix} daily DB volume snapshots, ${var.backup_retention_days}d"
+  description        = "${var.prefix} daily DB volume snapshots ${var.backup_retention_days}d" # only [0-9A-Za-z _-] allowed
   execution_role_arn = var.dlm_role_arn
   state              = "ENABLED"
   policy_details {
