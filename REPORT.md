@@ -162,7 +162,7 @@ Why: a mistake in one security group (e.g. 5432 from 0.0.0.0/0) is still blocked
 - **Password policy:** `credcheck` (min 15, special ≥ 1, upper/lower/digit); weak passwords rejected at the DB, at ClickHouse (`password_complexity`) and at `/api/admin/check-password`. 📸.
 - **Backups vs RPO 1 h:** continuous WAL archive (≤ 5 min) + hourly incremental + daily full to S3, plus daily EBS snapshots; worst case data loss ≈ 5 min (S3) or seconds (replica). Alerts: WAL archive age > 1 h, last backup > 2 h.
 - **Restore test** (`ops/db-restore-drill.sh`): restore latest full + incr + WAL into a scratch dir on the replica, start on port 5433, compare ticket count. Result: ⟨N⟩ tickets, ⟨mm:ss⟩ vs RTO 30:00.
-- **Failover drill** (`ops/db-failover.sh`, planned failover): marker ticket → `pg_promote()` → Route 53 `db-primary` moved → pods restarted → writable again after ⟨s⟩; marker present ⟨yes/no⟩ → data loss ⟨0⟩. Old primary rebuilt with `ops/db-rejoin.sh`.
+- **Failover drill** (`ops/db-failover.sh`, planned failover): marker ticket → `pg_promote()` → Route 53 `db-primary` moved → pods restarted → writable again after **15 s** (RTO budget 1800 s); marker ticket present → **no data loss** (RPO met). Output: `evidence/db-failover.txt` (`RESULT failover_seconds=15 rto_budget=1800`). Old primary rebuilt with `ops/db-rejoin.sh`.
 
 | | Self-hosted (this project) | RDS PostgreSQL Multi-AZ |
 |---|---|---|
