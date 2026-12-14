@@ -33,11 +33,13 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       terminationGracePeriodSeconds: 20
-      # spread replicas over both AZs, then over nodes
+      # spread replicas over both AZs, then over nodes. Soft (ScheduleAnyway):
+      # with a hard rule, losing a zone left new pods Pending because the dead
+      # zone still counted as a domain with 0 pods.
       topologySpreadConstraints:
         - maxSkew: 1
           topologyKey: topology.kubernetes.io/zone
-          whenUnsatisfiable: DoNotSchedule
+          whenUnsatisfiable: ScheduleAnyway
           labelSelector:
             matchLabels:
               app.kubernetes.io/name: helpdesk
