@@ -17,7 +17,7 @@ variable "k3s_channel" {
 }
 variable "server_instance_type" {
   type    = string
-  default = "t4g.small"
+  default = "t4g.medium"
 }
 variable "agent_instance_types" {
   type    = list(string)
