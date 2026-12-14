@@ -136,39 +136,11 @@ Never put access keys in the image, the repo or `.env` files you commit.
 
 Interactive API docs: `http://localhost:8000/docs`.
 
-## What's in the repo
+## What I learned
+- **Size the control plane for peak, not idle:** the 2 GB k3s server ran out of memory under deploys and load; resizing to 4 GB fixed it.
+- **Spot capacity can disappear:** one instance type in one zone is not enough for spiky traffic; use several spot pools and keep N+1 nodes.
+- **Drills find real bugs:** the node/zone drills led to soft zone spreading and 30 s tolerations; the DB drills proved RTO (failover 15 s, restore 59 s).
+- **Everything as code pays off:** after a broken NAT image the whole platform was destroyed and rebuilt from this repository with one command.
+- **Small details break automation:** SSM runs `/bin/sh`, Postgres needs `include_dir`, and GitHub OIDC can use an immutable-id subject.
 
-```
-app/                 the service (FastAPI, SQLAlchemy, prometheus-client)
-app/sql/             EXAMPLE least-privilege roles for PostgreSQL / MySQL, ClickHouse DDL
-tests/               pytest suite (uses SQLite, no services needed)
-Dockerfile           multi-stage, non-root, with HEALTHCHECK
-compose.yaml         LOCAL development only
-deploy/local/        Prometheus + Grafana config for the local monitoring profile
-.github/workflows/   ci.yml: lint + tests only
-```
-
-## What is deliberately left for you
-
-The template stops at "runs on my laptop". Your project adds, depending on your
-course and variant:
-
-- **Infrastructure as code** (Terraform) for your cloud: AWS **or** GCP.
-- **Networking**: your own VPC, subnets and firewall rules; the database is
-  never reachable from the internet.
-- **Orchestration**: Kubernetes manifests or a Helm chart (Deployment,
-  Service, Ingress, probes using `/healthz` and `/readyz`, resource limits,
-  autoscaling), or the platform your variant requires.
-- **Database**: your own PostgreSQL / MySQL (and ClickHouse if your variant
-  has it) with separate roles (`admin`, `app_rw`, `app_ro`), a password policy
-  and backups. Start from `app/sql/`, then harden it.
-- **Secrets**: a cloud secret manager (AWS Secrets Manager / SSM Parameter
-  Store, or GCP Secret Manager), delivered to the app as env vars or files.
-- **CI/CD**: extend `ci.yml` with image build, security checks (secret scan,
-  image scan, dependency audit, password policy), push to a registry, deploy
-  and rollback.
-- **Monitoring and logging**: scrape `/metrics`, dashboards, alert rules,
-  central collection of the JSON logs.
-
-Keep the app code mostly as it is: you're graded on how you build, ship, secure
-and run it, not on new features.
+Demo video: https://youtu.be/MycS0mPW-7A · Release: `final`
