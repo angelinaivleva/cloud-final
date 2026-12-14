@@ -14,7 +14,7 @@ ssm_run "$REPLICA" "set -euo pipefail
 D=/var/lib/postgresql/restore-drill
 rm -rf \$D; install -d -o postgres -g postgres -m 0700 \$D
 sudo -u postgres pgbackrest --stanza=main info
-sudo -u postgres pgbackrest --stanza=main --pg1-path=\$D --archive-mode=off ${TARGET:+--type=time --target=\"$TARGET\"} --target-action=promote restore
+sudo -u postgres pgbackrest --stanza=main --pg1-path=\$D --archive-mode=off ${TARGET:+--type=time --target=\"$TARGET\" --target-action=promote} restore
 cat > \$D/postgresql.conf <<C
 port = 5433
 listen_addresses = ''
