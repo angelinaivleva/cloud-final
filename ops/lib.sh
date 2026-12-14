@@ -47,7 +47,7 @@ ssm_run() { # ssm_run <instance-id> <script-text> [timeout-seconds]
   # fails (instead of hanging) while the instance's SSM agent is not registered yet
   cmd=$(aws ssm send-command --instance-ids "$id" --document-name AWS-RunShellScript \
         --timeout-seconds "$timeout" --comment "$PREFIX ops" \
-        --parameters "$(jq -n --arg s "$script" '{commands: [$s], executionTimeout: ["'"$timeout"'"]}')" \
+        --parameters "$(jq -n --arg s "$script" '{commands: ["bash -c " + ($s|@sh)], executionTimeout: ["'"$timeout"'"]}')" \
         --query Command.CommandId --output text) || { die "SSM cannot reach $id yet"; return 1; }
   [ -n "$cmd" ] || { die "SSM send-command returned no id"; return 1; }
   while :; do
