@@ -7,7 +7,16 @@ by_role() { aws ec2 describe-instances --filters "Name=tag:Project,Values=$PREFI
 for role in nat postgres clickhouse k3s-server; do
   ids=$(by_role "$role")
   # shellcheck disable=SC2086
-  [ -n "$ids" ] && { aws ec2 start-instances --instance-ids $ids >/dev/null; aws ec2 wait instance-running --instance-ids $ids; log "$role running"; }
+  [ -n "$ids" ] || continue
+  # AWS sometimes has no spare t4g capacity in one AZ for a few minutes
+  # (InsufficientInstanceCapacity): retry instead of giving up.
+  for attempt in $(seq 1 20); do
+    # shellcheck disable=SC2086
+    if aws ec2 start-instances --instance-ids $ids >/dev/null; then break; fi
+    log "$role: AWS has no capacity right now, retry $attempt/20 in 30 s"; sleep 30
+  done
+  # shellcheck disable=SC2086
+  aws ec2 wait instance-running --instance-ids $ids; log "$role running"
 done
 ASG=$(tf_out agents_asg_name)
 aws autoscaling update-auto-scaling-group --auto-scaling-group-name "$ASG" --min-size 2 --desired-capacity 2
