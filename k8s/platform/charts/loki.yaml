@@ -32,8 +32,11 @@ spec:
         delete_request_store: filesystem
     singleBinary:
       replicas: 1
+      # No PVC: local-path volumes are pinned to one (spot) agent, and when that
+      # agent is reclaimed or drilled Loki stayed Pending. Logs live in an
+      # emptyDir instead (lost on reschedule; acceptable for this platform).
       persistence:
-        size: 5Gi
+        enabled: false
       resources:
         requests: { cpu: 50m, memory: 192Mi }
         limits: { memory: 512Mi }
