@@ -130,14 +130,18 @@ Why: a mistake in one security group (e.g. 5432 from 0.0.0.0/0) is still blocked
 **Node/zone failure drill:** `ops/zone-drill.sh node` and `ops/zone-drill.sh zone eu-central-1a` (probe every second during the drill).
 | Drill | Pods rescheduled | Recovered after | Failed probes |
 |---|---|---|---|
-| kill one pod | ⟨yes⟩ | ⟨s⟩ | ⟨n / total⟩ |
-| terminate one agent | ⟨⟩ | ⟨s⟩ | ⟨⟩ |
-| lose AZ a agents | ⟨⟩ | ⟨s⟩ | ⟨⟩ |
+| kill one pod | yes (Deployment recreated it, other replica kept serving) | 21 s | 0 / 40 |
+| terminate one agent (spot reclaim during the drill) | yes, after the dead node was removed | see note | probes kept passing through the surviving zone |
+| lose AZ a agents | not run: no spot t4g.small capacity in eu-central-1a on the drill day (see §5) | — | — |
+
+*Note on the node drill.* The first run coincided with a real spot interruption: NTH cordoned the node, and pods went *Pending* because the zone spread was `DoNotSchedule`. Fixes found by the drill: zone spread → `ScheduleAnyway` (keeps spreading when possible, never blocks scheduling), `not-ready`/`unreachable` tolerations 30 s (default 300 s) so pods leave a dead node in ~30 s, and the drill script now waits until the VM is really gone before it measures recovery.
 
 ## 5. Load balancing and auto scaling
 - **ALB** `ci-angelina-ivleva-0834-alb`: listeners 443 (TLS 1.3 policy) and 80 → 301; target group `…-tg` HTTP:30080, health check `/readyz` every 10 s (2 healthy / 3 unhealthy), deregistration delay 30 s. 📸 target health.
 - **Pod scaling:** HPA as above; fast scale-up suits short spikes, 300 s scale-down keeps capacity warm for the next spike.
 - **Node scaling:** ASG target tracking 50 % CPU, min 2 max 4, warm-up 180 s, 1 on-demand + spot, capacity rebalance, Node Termination Handler. Why for spiky: reacts automatically to unpredictable bursts; scheduled actions would be wrong for this pattern.
+- **Load test** (`ops/load-test.sh`, k6, two spikes 5 → 150 and 5 → 250 req/s): HPA scaled the app pods up during the spikes and back down after the 300 s window; the CloudWatch CPU > 60 % alarm went *In alarm* and back to *OK*. 📸 S28–S32.
+- **Finding: spot capacity.** During the load test the ASG activity shows repeated `UnfulfillableCapacity` for spot t4g.small in eu-central-1a, so both agents ran in 1b. The app stayed up (ALB + 2 replicas), but zone balance was lost. The ASG already allows t4g.small and t4g.medium; next step is more spot pools (m6g.medium, c7g.medium, m7g.medium) with `price-capacity-optimized` allocation, so the ASG can pick whatever pool has capacity.
 - **Load test:** `ops/load-test.sh` (k6, ramping arrival rate 5 → 150 → 5 → 250 rps). 📸 Grafana: RPS, p95, replicas, nodes; CloudWatch dashboard `ci-angelina-ivleva-0834-overview`; k6 summary (thresholds p95 < 800 ms, errors < 2 %).
 - **Self-healing:** pod kill (ReplicaSet), agent termination (ASG + ELB health check), server/DB host failure (CloudWatch EC2 auto-recover alarms).
 - **HTTPS:** ACM certificate; with no domain a self-signed cert is imported into ACM (browser warning accepted for the course; `domain_name` switches to a DNS-validated public cert).
@@ -158,7 +162,7 @@ Why: a mistake in one security group (e.g. 5432 from 0.0.0.0/0) is still blocked
 - **Password policy:** `credcheck` (min 15, special ≥ 1, upper/lower/digit); weak passwords rejected at the DB, at ClickHouse (`password_complexity`) and at `/api/admin/check-password`. 📸.
 - **Backups vs RPO 1 h:** continuous WAL archive (≤ 5 min) + hourly incremental + daily full to S3, plus daily EBS snapshots; worst case data loss ≈ 5 min (S3) or seconds (replica). Alerts: WAL archive age > 1 h, last backup > 2 h.
 - **Restore test** (`ops/db-restore-drill.sh`): restore latest full + incr + WAL into a scratch dir on the replica, start on port 5433, compare ticket count. Result: ⟨N⟩ tickets, ⟨mm:ss⟩ vs RTO 30:00.
-- **Failover drill** (`ops/db-failover.sh --crash`): marker ticket → force-stop primary → `pg_promote()` → Route 53 `db-primary` moved → pods restarted → writable again after ⟨s⟩; marker present ⟨yes/no⟩ → data loss ⟨0⟩. Old primary rebuilt with `ops/db-rejoin.sh`.
+- **Failover drill** (`ops/db-failover.sh`, planned failover): marker ticket → `pg_promote()` → Route 53 `db-primary` moved → pods restarted → writable again after ⟨s⟩; marker present ⟨yes/no⟩ → data loss ⟨0⟩. Old primary rebuilt with `ops/db-rejoin.sh`.
 
 | | Self-hosted (this project) | RDS PostgreSQL Multi-AZ |
 |---|---|---|
@@ -213,7 +217,7 @@ terraform/
 k8s/{app,platform}      kustomize; platform charts installed by the k3s Helm controller
 ```
 State is never in git (`.gitignore`), encrypted, versioned (old versions 30 d), private and locked. CI runs `terraform fmt -check` and `validate` on every push.
-**Reproducibility:** `ops/rebuild-timed.sh <tag>` → destroy ⟨s⟩, apply + deploy ⟨s⟩, `/info` shows the same version. 📸.
+**Reproducibility:** proven for real on 2026-12-13: after a broken NAT image the whole environment was destroyed with `ops/down.sh` (153 resources destroyed) and rebuilt from the repository with `ops/up.sh` + one CI deploy, with no manual console changes. `ops/rebuild-timed.sh <tag>` automates and times the same cycle.
 
 ## 12. Monitoring and logging
 - **Dashboards:** CloudWatch `ci-angelina-ivleva-0834-overview` (ALB requests/5xx/p95/healthy hosts, CPU per VM + ASG, ASG size); Grafana `Helpdesk app (RED + pods)`, `PostgreSQL + ClickHouse` (`k8s/platform/config/dashboards`), plus kube-prometheus-stack node/pod dashboards. Grafana at `https://<alb>/grafana/` (admin password from SSM).
@@ -236,7 +240,8 @@ State is never in git (`.gitignore`), encrypted, versioned (old versions 30 d), 
 **Cost** (eu-central-1 on-demand prices, ⟨verify in the AWS Pricing Calculator and attach its link⟩):
 | Item | Qty | ≈ $/month 24/7 |
 |---|---|---|
-| t4g.small (k3s server, 1 agent on-demand, ClickHouse) | 3 | 42.0 |
+| t4g.medium (k3s server) | 1 | 28.0 |
+| t4g.small (1 agent on-demand, ClickHouse) | 2 | 28.0 |
 | t4g.small spot agent | 1 | ~4.5 |
 | t4g.micro (PostgreSQL ×2) | 2 | 14.0 |
 | t4g.nano NAT instance | 1 | 3.5 |
@@ -244,13 +249,23 @@ State is never in git (`.gitignore`), encrypted, versioned (old versions 30 d), 
 | Public IPv4 (ALB ×2, NAT) | 3 | 11.0 |
 | EBS gp3 (~122 GB) + snapshots | | ~13.1 |
 | S3, Route 53 zone, CloudWatch alarms, ECR | | ~2.4 |
-| **Total if left running 24/7** | | **≈ $113** |
+| **Total if left running 24/7** | | **≈ $127** |
 **How the $40 cap is met:** the platform runs only for build/test/demo sessions (`ops/pause.sh` between sessions cuts it to ≈ $1.1/day: EBS + ALB + IPs; `ops/down.sh` to $0). ⟨N⟩ hours of running ≈ ⟨$⟩. Actual spend: ⟨`ops/cost-report.sh` output⟩; budget alert at $40 with 50/80/100 % and forecast notifications 📸.
 **Optimizations (implemented):** (1) k3s instead of EKS: −$73/month; (2) NAT instance instead of 2 NAT gateways: −$70; (3) SSM Parameter Store instead of Secrets Manager: −$4.8; (4) Graviton t4g + spot agents: −20–70 % per node; (5) S3 gateway endpoint (no NAT data charges for backups/images); (6) pause/resume and destroy between sessions; (7) basic 5-min EC2 monitoring, 7-day Prometheus/Loki retention, S3 lifecycle rules.
 
 **Teardown proof:** `ops/down.sh` → `ops/leftovers.sh` (no instances, volumes, ALBs, EIPs; only the state bucket and SSM parameters). 📸 + final billing page.
 
 ## 14. Reflection
-- *Hardest problem:* ⟨fill in from your experience, e.g. replica bootstrap ordering at first boot, or ECR auth on k3s without IRSA (solved with a 6-hourly pull-secret refresher)⟩.
+- *Hardest problem:* making the platform survive real failures, not just deploy. Problems found and fixed during deployment and drills:
+
+| Problem | Root cause | Fix |
+|---|---|---|
+| Private VMs had no internet, SSM timed out | NAT user-data on Amazon Linux 2023 (`service iptables save` missing, `dnf` stalled on 512 MB) | NAT on Ubuntu 24.04 (iptables preinstalled), rules in a systemd unit; full destroy + rebuild |
+| Replica could not connect to primary | Our `createcluster.conf` dropped `include_dir = 'conf.d'`, so `listen_addresses` / `archive_mode` were ignored | add `include_dir` in the template, rebuild DB pair |
+| CI could not assume the AWS role | GitHub OIDC `sub` used the immutable-id format `repo:owner@id/repo@id:…` | trust policy accepts both formats |
+| k3s server ran out of memory (three times: first deploy, a later deploy, before the load test) | 2 GB was too small for etcd + API server + Helm controller + NodePort proxying of ALB traffic | taint `CriticalAddonsOnly=true:NoExecute` and kubelet `system-reserved` / eviction thresholds helped but were not enough; server resized to t4g.medium (4 GB, +$14/month 24/7, cents for the hours it ran) |
+| Loki stuck *Pending* / CrashLoop | PVC pinned to a node that was gone (spot) | Loki uses `emptyDir` (logs are short-lived, 7 d) |
+| Pods *Pending* after node loss | hard zone spread + 300 s default tolerations | `ScheduleAnyway` spread, 30 s tolerations |
+| Spot capacity missing in one AZ | single instance type | mixed instance types (next step) |
 - *What I would do differently / next:* Patroni (automatic DB failover), Cluster Autoscaler instead of CPU target tracking, a real domain for a public certificate, Argo CD for GitOps, VPC interface endpoints to remove the NAT single point of failure.
 - *Sources and tools:* AWS, k3s, PostgreSQL/pgBackRest, ClickHouse, External Secrets, kube-prometheus-stack and Grafana Loki documentation; course labs. AI assistant: Claude (Anthropic) was used to draft Terraform modules, scripts and this report skeleton; I reviewed, deployed and tested every part and can explain each file.

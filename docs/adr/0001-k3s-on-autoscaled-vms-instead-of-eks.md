@@ -11,7 +11,7 @@ The cluster must still span two AZs, autoscale nodes and survive a node/zone los
 
 ## Decision
 Run **k3s** (channel v1.33) on Graviton EC2:
-- 1 **server** (`t4g.small`, AZ a, fixed IP 10.170.10.10) with embedded etcd,
+- 1 **server** (`t4g.medium`, resized from t4g.small after OOM in drills, AZ a, fixed IP 10.170.10.10) with embedded etcd,
   secrets encryption, and etcd snapshots to S3 every 6 h (kept 14 days),
   EC2 auto-recovery alarm.
 - **Agents** in an Auto Scaling group across `eu-central-1a` and `-1b`
