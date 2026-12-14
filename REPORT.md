@@ -10,7 +10,7 @@
 | Region / zones | eu-central-1 (Frankfurt), eu-central-1a + eu-central-1b |
 | Repository | https://github.com/angelinaivleva/cloud-final |
 | Final commit / tag | tag `final` on `main` |
-| Demo video | ⟨link, if torn down before the defense⟩ |
+| Demo video | https://youtu.be/MycS0mPW-7A (4:23, subtitled; platform torn down after recording) |
 | Submission date | 2026-12-14 |
 
 ## 1. Variant applied
