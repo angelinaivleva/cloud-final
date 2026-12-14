@@ -17,8 +17,8 @@
 
 | Field | My value | Where it is applied (file / screenshot) |
 |---|---|---|
-| theme | IT helpdesk tickets (items = tickets) | `k8s/app/configmap.yaml` `APP_NAME: "IT Helpdesk Tickets"`, DB name `helpdesk`, load test creates tickets. 📸 `/` and `/info` page |
-| resource_prefix | `ci-angelina-ivleva-0834` | `terraform/variables.tf` `prefix` → every AWS name + `Project` tag (`default_tags`), k8s namespace and object names, SSM path `/ci-angelina-ivleva-0834/*`. 📸 EC2 console filtered by tag |
+| theme | IT helpdesk tickets (items = tickets) | `k8s/app/configmap.yaml` `APP_NAME: "IT Helpdesk Tickets"`, DB name `helpdesk`, load test creates tickets. Figures A1–A2 |
+| resource_prefix | `ci-angelina-ivleva-0834` | `terraform/variables.tf` `prefix` → every AWS name + `Project` tag (`default_tags`), k8s namespace and object names, SSM path `/ci-angelina-ivleva-0834/*`. Figure A11 (EC2 console filtered by tag) |
 | vpc_cidr | `10.170.0.0/16` | `terraform/variables.tf` `vpc_cidr`, subnets via `cidrsubnet()` in `terraform/modules/network/main.tf` (table §3) |
 | traffic_pattern | spiky | `k8s/app/hpa.yaml` behavior (scale-up 0 s window, +100 %/15 s; scale-down 300 s), ASG target tracking in `terraform/modules/k3s/main.tf`, spot capacity, `ops/load-test.js` (two spikes) |
 | rpo | 1 h | WAL archived to S3 every ≤ 5 min (`archive_timeout = 300`), streaming replica, hourly incremental + daily full pgBackRest; alert `PostgresWalArchiveStale` > 3600 s |
@@ -46,7 +46,7 @@ bucket, images in ECR, secrets in SSM Parameter Store, egress through a NAT inst
 monitoring with Prometheus/Alertmanager/Grafana/Loki inside the cluster plus CloudWatch
 alarms and an AWS Budget → SNS → e-mail. CI/CD is GitHub Actions with OIDC.
 
-📸 EVIDENCE: diagram rendered on GitHub.
+Evidence: the Mermaid diagram in `docs/architecture.md` renders on GitHub; Figures A6–A11 show the built network.
 
 ### 2.2 Shared responsibility
 | AWS is responsible for | I am responsible for |
@@ -104,23 +104,23 @@ Why: a mistake in one security group (e.g. 5432 from 0.0.0.0/0) is still blocked
 ### Evidence that the DB is unreachable
 `ops/check-db-unreachable.sh`: (1) DB VMs have no public IP; (2) laptop → ALB:5432 blocked;
 (3) **public tier (NAT instance) → 10.170.20.10:5432 blocked** by db-sg; (4) app tier → open.
-📸 EVIDENCE: script output.
+Evidence: Figures A8 and A10 (db-sg and data NACL); `ops/check-db-unreachable.sh` output recorded with the evidence script.
 
 ## 4. Compute, Linux and the Kubernetes cluster
 
 **Launch templates + startup scripts** (`terraform/modules/*`, `terraform/templates/`):
 `k3s-server`, `k3s-agent`, `pg_a`, `pg_b`, `clickhouse`; all Ubuntu 24.04 arm64 (latest AMI via SSM public parameter), IMDSv2 required, encrypted gp3 root, no key pair. A shared `hardening.sh` runs first on every VM: full upgrade + **unattended-upgrades**, **SSH daemon disabled**, kernel/network sysctls, AWS CLI. Secrets are fetched from SSM at boot (none in user-data). Services run as their own users (`postgres`, `clickhouse`, `prometheus`; pods as uid 10001).
-📸 EVIDENCE: `ss -tulpn` on server and DB (`ops/collect-evidence.sh` → `open-ports-*.txt`), `systemctl is-active ssh` → inactive, SSM session screenshot.
+Evidence: `ss -tulpn` on server and DB (`ops/collect-evidence.sh` → `open-ports-*.txt`), `systemctl is-active ssh` → inactive, SSM session screenshot.
 
 **Cluster build:** k3s channel v1.33, server with embedded etcd + `secrets-encryption` + etcd snapshots to S3; agents in ASG `ci-angelina-ivleva-0834-k3s-agents` across both AZs; nodes labelled `topology.kubernetes.io/zone`.
-📸 EVIDENCE: `kubectl get nodes -L topology.kubernetes.io/zone` (≥ 1 node per AZ).
+Evidence: Figure A5 (`kubectl get nodes -L topology.kubernetes.io/zone`, nodes in eu-central-1a and 1b); Figure A4 (all VMs managed by SSM, nodes Ready).
 
 **Workload** (`k8s/app`): Deployment `ci-angelina-ivleva-0834-helpdesk`, 2+ replicas, requests 100m/160Mi, limits 500m/320Mi, startup + liveness `/healthz`, readiness `/readyz`, non-root uid 10001, read-only root FS, all capabilities dropped, seccomp RuntimeDefault, namespace Pod Security `restricted`. `topologySpreadConstraints` by zone (DoNotSchedule) and host. Service (ClusterIP) → Ingress (traefik) → NodePort 30080 → ALB. ConfigMap for settings; the Secret is created by **External Secrets** from SSM and mounted as files. PDB `minAvailable: 1`, NetworkPolicy (only Traefik + Prometheus).
 
-**HPA:** CPU 50 %, min 2 / max 10. 📸 EVIDENCE: `kubectl describe hpa`.
+**HPA:** CPU 50 %, min 2 / max 10. Evidence: `k8s/app/hpa.yaml`; HPA scaled to 10 replicas during the load test (rollback output in Figure A34 shows 10 replicas).
 
 **Rolling update and rollback:** `maxUnavailable 0, maxSurge 1`; CD waits for `rollout status` and runs `rollout undo` if pods never become Ready; manual `ops/rollback.sh`.
-📸 EVIDENCE: `kubectl rollout history` with change-causes, a deliberately broken release rolled back.
+Evidence: Figure A34 (`rollout history` with CI change-causes, `rollout undo` to the previous revision).
 
 **Node/zone failure drill:** `ops/zone-drill.sh node` and `ops/zone-drill.sh zone eu-central-1a` (probe every second during the drill).
 | Drill | Pods rescheduled | Recovered after | Failed probes |
@@ -132,13 +132,12 @@ Why: a mistake in one security group (e.g. 5432 from 0.0.0.0/0) is still blocked
 *Why the node drill failed.* It ran in the worst state: 10 HPA replicas from the load test were still being rolled back, a second spot agent was reclaimed during the drill, so one t4g.small agent had to carry every pod; pods restarted (liveness under CPU starvation) and the ALB saw few healthy targets. Lesson: the cluster has no headroom at N-1 with 2 small agents. Fixes: `agent_min = 3` (N+1), a PodDisruptionBudget + HPA `maxReplicas` sized to what N-1 nodes can hold, more spot pools, and the 30 s tolerations below. *Earlier attempt.* The first run coincided with a real spot interruption: NTH cordoned the node, and pods went *Pending* because the zone spread was `DoNotSchedule`. Fixes found by the drill: zone spread → `ScheduleAnyway` (keeps spreading when possible, never blocks scheduling), `not-ready`/`unreachable` tolerations 30 s (default 300 s) so pods leave a dead node in ~30 s, and the drill script now waits until the VM is really gone before it measures recovery.
 
 ## 5. Load balancing and auto scaling
-- **ALB** `ci-angelina-ivleva-0834-alb`: listeners 443 (TLS 1.3 policy) and 80 → 301; target group `…-tg` HTTP:30080, health check `/readyz` every 10 s (2 healthy / 3 unhealthy), deregistration delay 30 s. 📸 target health.
+- **ALB** `ci-angelina-ivleva-0834-alb`: listeners 443 (TLS 1.3 policy) and 80 → 301; target group `…-tg` HTTP:30080, health check `/readyz` every 10 s (2 healthy / 3 unhealthy), deregistration delay 30 s. Figures A12–A13 (listeners, healthy targets).
 - **Pod scaling:** HPA as above; fast scale-up suits short spikes, 300 s scale-down keeps capacity warm for the next spike.
 - **Node scaling:** ASG target tracking 50 % CPU, min 2 max 4, warm-up 180 s, 1 on-demand + spot, capacity rebalance, Node Termination Handler. Why for spiky: reacts automatically to unpredictable bursts; scheduled actions would be wrong for this pattern.
-- **Load test** (`ops/load-test.sh`, k6, two spikes 5 → 150 and 5 → 250 req/s, 13 min): the run *failed* and taught the most. The 2 GB k3s server had run out of memory just before the test, so all ALB targets (NodePort on every node, routed through the server) were unhealthy and k6 saw ELB 502s (`http_req_failed` 100 %). The monitoring worked as designed: CloudWatch **CPU > 60 %** and **5xx > 20/min** alarms both went *In alarm* and e-mailed, then returned to *OK*; the agent ASG tried to scale out to 3 (target tracking) but spot capacity in 1a was missing. Fix: server resized to t4g.medium (`/readyz` 200 again), see §14. 📸 S28–S32 (CloudWatch dashboard, alarms, ASG activity, k6 summary).
-- **Load test, second run** (after the resize, same profile): 68 203 requests, **49.7 % succeeded**, median 8 ms, p95 2 s, avg 86 req/s. Base load and spike 1 were served; spike 2 (250 req/s, 50× base) saturated the two t4g.small agents while the ASG could not get spot capacity for a third node, so the ALB returned 5xx and both alarms fired again. HPA added pods up to the CPU available on the nodes. Conclusion: pod scaling and alerting work; node scaling for spiky load needs (a) more spot pools, (b) a warm minimum of 3 agents or a scheduled minimum before known peaks, (c) a lower HPA target so node scaling starts earlier. 📸 second-run dashboard, HPA, k6 summary.
+- **Load test** (`ops/load-test.sh`, k6, two spikes 5 → 150 and 5 → 250 req/s, 13 min): the run *failed* and taught the most. The 2 GB k3s server had run out of memory just before the test, so all ALB targets (NodePort on every node, routed through the server) were unhealthy and k6 saw ELB 502s (`http_req_failed` 100 %). The monitoring worked as designed: CloudWatch **CPU > 60 %** and **5xx > 20/min** alarms both went *In alarm* and e-mailed, then returned to *OK*; the agent ASG tried to scale out to 3 (target tracking) but spot capacity in 1a was missing. Fix: server resized to t4g.medium (`/readyz` 200 again), see §14. Figures A14–A17.
+- **Load test, second run** (after the resize, same profile): 68 203 requests, **49.7 % succeeded**, median 8 ms, p95 2 s, avg 86 req/s. Base load and spike 1 were served; spike 2 (250 req/s, 50× base) saturated the two t4g.small agents while the ASG could not get spot capacity for a third node, so the ALB returned 5xx and both alarms fired again. HPA added pods up to the CPU available on the nodes. Conclusion: pod scaling and alerting work; node scaling for spiky load needs (a) more spot pools, (b) a warm minimum of 3 agents or a scheduled minimum before known peaks, (c) a lower HPA target so node scaling starts earlier. Figure A18 (k6 summary of the second run).
 - **Finding: spot capacity.** During the load test the ASG activity shows repeated `UnfulfillableCapacity` for spot t4g.small in eu-central-1a, so both agents ran in 1b. The app stayed up (ALB + 2 replicas), but zone balance was lost. The ASG already allows t4g.small and t4g.medium; next step is more spot pools (m6g.medium, c7g.medium, m7g.medium) with `price-capacity-optimized` allocation, so the ASG can pick whatever pool has capacity.
-- **Load test:** `ops/load-test.sh` (k6, ramping arrival rate 5 → 150 → 5 → 250 rps). 📸 Grafana: RPS, p95, replicas, nodes; CloudWatch dashboard `ci-angelina-ivleva-0834-overview`; k6 summary (thresholds p95 < 800 ms, errors < 2 %).
 - **Self-healing:** pod kill (ReplicaSet), agent termination (ASG + ELB health check), server/DB host failure (CloudWatch EC2 auto-recover alarms).
 - **HTTPS:** ACM certificate; with no domain a self-signed cert is imported into ACM (browser warning accepted for the course; `domain_name` switches to a DNS-validated public cert).
 
@@ -148,14 +147,14 @@ Why: a mistake in one security group (e.g. 5432 from 0.0.0.0/0) is still blocked
 | `ci-angelina-ivleva-0834-attachments` | on | STANDARD_IA after 30 d, noncurrent 30 d, abort MPU 1 d | all 4 blocks + ownership enforced + TLS-only policy | SSE-KMS (aws/s3) + bucket key |
 | `ci-angelina-ivleva-0834-backups` | on | **expire 15 d** (pgBackRest prunes at 14), noncurrent 1 d | same | SSE-KMS + pgBackRest AES-256 |
 | `ci-angelina-ivleva-0834-artifacts` | on | 30 d | same | SSE-KMS |
-**Presigned URLs:** new endpoint `GET /api/items/{id}/attachment-url` returns a 300 s S3 URL. `ops/presign-demo.sh`: unsigned → 403, signed → 200, after expiry → 403. 📸 output.
-**DB disks:** each DB/ClickHouse VM has a separate encrypted gp3 **data volume** (`/var/lib/postgresql`, `/var/lib/clickhouse`), tagged `Snapshot=ci-angelina-ivleva-0834-db`; **DLM** daily 03:00 UTC snapshots, retained **14 days**. 📸 snapshots list.
+**Presigned URLs:** new endpoint `GET /api/items/{id}/attachment-url` returns a 300 s S3 URL. `ops/presign-demo.sh`: unsigned → 403, signed → 200, after expiry → 403. Figure A22.
+**DB disks:** each DB/ClickHouse VM has a separate encrypted gp3 **data volume** (`/var/lib/postgresql`, `/var/lib/clickhouse`), tagged `Snapshot=ci-angelina-ivleva-0834-db`; **DLM** daily 03:00 UTC snapshots, retained **14 days**. Figure A23 (DLM policy, 14-day retention).
 
 ## 7. Self-hosted database
-- **Engine:** PostgreSQL 18 (PGDG), primary `pg-a` 10.170.20.10 (eu-central-1a), replica `pg-b` 10.170.21.10 (eu-central-1b), streaming replication with physical slots, `hot_standby_feedback`, TLS required (`hostssl`). 📸 `pg_stat_replication` with `replay_lag`.
-- **ClickHouse** 10.170.21.20: the app writes one event per ticket create/update/delete/attach into `helpdesk.events` (user `analytics`); `analyst` is read-only. 📸 `SELECT toStartOfHour(ts), action, count() …`.
-- **Roles** (`app/sql/postgres_roles.sql`): `admin` (CREATEROLE, owns DB), `app_rw` (DML + CREATE in schema), `app_ro` (SELECT), plus `replicator`, `monitor`. Denied actions: `app_ro` INSERT → *permission denied*; `app_rw` CREATE ROLE / DROP DATABASE → *permission denied*. `pg_hba.conf`: app roles only from the app CIDRs, replication only from data CIDRs, everything else `reject`. 📸 `ops/db-check-roles.sh`.
-- **Password policy:** `credcheck` (min 15, special ≥ 1, upper/lower/digit); weak passwords rejected at the DB, at ClickHouse (`password_complexity`) and at `/api/admin/check-password`. 📸.
+- **Engine:** PostgreSQL 18 (PGDG), primary `pg-a` 10.170.20.10 (eu-central-1a), replica `pg-b` 10.170.21.10 (eu-central-1b), streaming replication with physical slots, `hot_standby_feedback`, TLS required (`hostssl`). Replication state `streaming` shown by `ops/db-rejoin.sh` (Figure A24) and `pg_stat_replication` in the evidence script output.
+- **ClickHouse** 10.170.21.20: the app writes one event per ticket create/update/delete/attach into `helpdesk.events` (user `analytics`); `analyst` is read-only. Query: `SELECT toStartOfHour(ts), action, count() …`.
+- **Roles** (`app/sql/postgres_roles.sql`): `admin` (CREATEROLE, owns DB), `app_rw` (DML + CREATE in schema), `app_ro` (SELECT), plus `replicator`, `monitor`. Denied actions: `app_ro` INSERT → *permission denied*; `app_rw` CREATE ROLE / DROP DATABASE → *permission denied*. `pg_hba.conf`: app roles only from the app CIDRs, replication only from data CIDRs, everything else `reject`. Evidence: `ops/db-check-roles.sh` output in the demo video (permission denied for `app_ro` INSERT and `app_rw` CREATE ROLE / DROP DATABASE).
+- **Password policy:** `credcheck` (min 15, special ≥ 1, upper/lower/digit); weak passwords rejected at the DB, at ClickHouse (`password_complexity`) and at `/api/admin/check-password`. Figure A26; DB and ClickHouse rejections shown in the demo video (`ops/db-check-roles.sh`).
 - **Backups vs RPO 1 h:** continuous WAL archive (≤ 5 min) + hourly incremental + daily full to S3, plus daily EBS snapshots; worst case data loss ≈ 5 min (S3) or seconds (replica). Alerts: WAL archive age > 1 h, last backup > 2 h.
 - **Restore test** (`ops/db-restore-drill.sh`): restore latest full + incr + WAL into a scratch dir on the replica, start on port 5433, compare ticket count. Result: **4 of 4 tickets restored** (newest = the failover marker written minutes before, so WAL replay was complete), **59 s** (restore 52 s) vs RTO 30:00. Output: `evidence/db-restore.txt`. Rejoin: old primary rebuilt as replica, `streaming` again (`evidence/db-rejoin.txt`).
 - **Failover drill** (`ops/db-failover.sh`, planned failover): marker ticket → `pg_promote()` → Route 53 `db-primary` moved → pods restarted → writable again after **15 s** (RTO budget 1800 s); marker ticket present → **no data loss** (RPO met). Output: `evidence/db-failover.txt` (`RESULT failover_seconds=15 rto_budget=1800`). Old primary rebuilt with `ops/db-rejoin.sh`.
@@ -180,13 +179,13 @@ Why: a mistake in one security group (e.g. 5432 from 0.0.0.0/0) is still blocked
 | `…-github-deploy` (OIDC, `main` / env `production` only) | ECR push to one repo; put `artifacts/deploy/*`; `ssm:SendCommand` only to instances tagged `Role=k3s-server` with `AWS-RunShellScript` |
 | `…-dlm-role` | AWS managed DLM policy |
 - **Secrets:** 12 SecureString parameters under `/ci-angelina-ivleva-0834/`, generated by `ops/bootstrap-secrets.sh` (28 chars, ≥ 2 symbols); VMs read them at boot, pods via External Secrets (files, mode 0440); config files with secrets are 0640 root:service.
-- **Proof nothing leaks:** gitleaks on full history in CI; `.dockerignore`; user-data contains only parameter *names*; Terraform never handles secret values; outputs are ids/URLs only. 📸 gitleaks green, `terraform output`.
+- **Proof nothing leaks:** gitleaks on full history in CI; `.dockerignore`; user-data contains only parameter *names*; Terraform never handles secret values; outputs are ids/URLs only. Figure A30 (gitleaks: no leaks detected), Figure A28 (Parameter Store holds names only).
 - **Rotation plan:** [docs/runbooks.md#rotation](docs/runbooks.md#rotation), every 90 days or on suspicion; ESO refresh 1 h.
 
 ## 9. Containers and CI/CD
 - **Image:** multi-stage, non-root uid 10001, HEALTHCHECK, `apt-get upgrade` in runtime stage; built for **arm64 + amd64**; ECR `ci-angelina-ivleva-0834/helpdesk`, **IMMUTABLE** tags = first 12 chars of the git SHA, scan on push, keep last 15.
 - **Pipeline** (`.github/workflows/ci.yml`): lint-test → password-policy → secret-scan (gitleaks) → iac-scan (Checkov + shellcheck) → terraform fmt/validate → k8s-validate (kustomize + kubeconform with CRD schemas) → dependency-audit (pip-audit) → image-scan (Trivy) → **build-push** → **deploy** (readiness-gated) → smoke test (`/info.git_sha` = commit) → rollback on failure. Deploy jobs run only on `main` after **all** checks.
-📸 EVIDENCE: a green run; a run blocked by a check (e.g. push a short password into the test, or a fake AWS key → gitleaks red).
+Evidence: Figure A30 (green run: 8 checks → build-push → deploy), Figures A31–A32 (PR #16: weakened password test blocked by CI).
 - **CI → AWS:** GitHub OIDC, short-lived credentials, role restricted by repo + branch/environment; no long-lived keys (why: nothing to leak or rotate).
 
 ## 10. Security checks: findings table
@@ -218,12 +217,12 @@ State is never in git (`.gitignore`), encrypted, versioned (old versions 30 d), 
 ## 12. Monitoring and logging
 - **Dashboards:** CloudWatch `ci-angelina-ivleva-0834-overview` (ALB requests/5xx/p95/healthy hosts, CPU per VM + ASG, ASG size); Grafana `Helpdesk app (RED + pods)`, `PostgreSQL + ClickHouse` (`k8s/platform/config/dashboards`), plus kube-prometheus-stack node/pod dashboards. Grafana at `https://<alb>/grafana/` (admin password from SSM).
 - **Alerts** (≥ 4, variant thresholds): CloudWatch: CPU > 60 % (×5), 5xx > 20/min, unhealthy targets, p95 > 1 s, auto-recover; Prometheus: `HelpdeskHigh5xxRate` (> 20/min), `NodeCpuAbove60`, `PostgresDown`, `PostgresReplicationLag`, `PostgresWalArchiveStale` (RPO), `PostgresBackupStale`, `HelpdeskNoReadyPods`, `HelpdeskHpaAtMax`, `ClickHouseDown`. All → SNS → e-mail.
-📸 EVIDENCE: one alert **firing then resolved** (e.g. load test → CPU > 60 %, or stop ClickHouse → `ClickHouseDown`), with both e-mails.
+Evidence: Figure A15 (CPU > 60 % and 5xx > 20/min alarms **firing** during the load test) and Figure A16 (back to **OK**); dashboards Figures A14, A35.
 - **Logs:** Alloy → Loki (7 d). Saved query following one request:
-  `{namespace="ci-angelina-ivleva-0834"} | json | request_id="<x-request-id>"` 📸.
+  `{namespace="ci-angelina-ivleva-0834"} | json | request_id="<x-request-id>"` → Figure A36.
 
 ## 13. High availability, Well-Architected and cost
-**Zone drill:** see §4 table. 📸.
+**Zone drill:** see §4 table (pod drill passed; node drill failed and is analysed; full zone drill not possible because of missing spot capacity in 1a).
 
 **Well-Architected review**
 - *Operational excellence:* everything as code (Terraform, kustomize, cloud-init), one-command up/down/pause, runbooks, evidence script, CI gates.
@@ -246,10 +245,10 @@ State is never in git (`.gitignore`), encrypted, versioned (old versions 30 d), 
 | EBS gp3 (~122 GB) + snapshots | | ~13.1 |
 | S3, Route 53 zone, CloudWatch alarms, ECR | | ~2.4 |
 | **Total if left running 24/7** | | **≈ $127** |
-**How the $40 cap is met:** the platform runs only for build/test/demo sessions (`ops/pause.sh` between sessions cuts it to ≈ $1.1/day: EBS + ALB + IPs; `ops/down.sh` to $0). Actual spend for the whole project (Cost Explorer, 2026-12-01 → 2026-12-14, two build/test/drill sessions plus one full rebuild): **$2.93** incl. tax (EC2 compute $1.87, ELB $0.27, VPC/public IPv4 $0.19, EBS/other $0.18, S3 $0.02, tax $0.40), i.e. **7 % of the $40 budget**; Cost Explorer lags ~24 h, so the final figure is slightly higher; budget alert at $40 with 50/80/100 % and forecast notifications 📸.
+**How the $40 cap is met:** the platform runs only for build/test/demo sessions (`ops/pause.sh` between sessions cuts it to ≈ $1.1/day: EBS + ALB + IPs; `ops/down.sh` to $0). Actual spend for the whole project (Cost Explorer, 2026-12-01 → 2026-12-14, two build/test/drill sessions plus one full rebuild): **$2.93** incl. tax (EC2 compute $1.87, ELB $0.27, VPC/public IPv4 $0.19, EBS/other $0.18, S3 $0.02, tax $0.40), i.e. **7 % of the $40 budget**; Cost Explorer lags ~24 h, so the final figure is slightly higher; budget alert at $40 with 50/80/100 % and forecast notifications (Figure A37).
 **Optimizations (implemented):** (1) k3s instead of EKS: −$73/month; (2) NAT instance instead of 2 NAT gateways: −$70; (3) SSM Parameter Store instead of Secrets Manager: −$4.8; (4) Graviton t4g + spot agents: −20–70 % per node; (5) S3 gateway endpoint (no NAT data charges for backups/images); (6) pause/resume and destroy between sessions; (7) basic 5-min EC2 monitoring, 7-day Prometheus/Loki retention, S3 lifecycle rules.
 
-**Teardown proof (done 2026-12-14 ~11:25 Asia/Almaty):** `ops/down.sh` (Terraform destroy) → `ops/leftovers.sh`: all 5 VMs *terminated* (agents were in the ASG), **0 volumes, 0 load balancers, 0 elastic IPs**; the 3 DLM snapshots were deleted by hand; only the tfstate bucket and SSM parameter names remain (no cost). The tagging API keeps listing deleted ARNs for up to ~1 h, which is expected. 📸 last screenshots of Appendix A.
+**Teardown proof (done 2026-12-14 ~11:25 Asia/Almaty):** `ops/down.sh` (Terraform destroy) → `ops/leftovers.sh`: all 5 VMs *terminated* (agents were in the ASG), **0 volumes, 0 load balancers, 0 elastic IPs**; the 3 DLM snapshots were deleted by hand; only the tfstate bucket and SSM parameter names remain (no cost). The tagging API keeps listing deleted ARNs for up to ~1 h, which is expected. Output saved as `evidence/teardown.txt`; shown at the defense on request.
 
 ## 14. Reflection
 - *Hardest problem:* making the platform survive real failures, not just deploy. Problems found and fixed during deployment and drills:

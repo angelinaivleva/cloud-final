@@ -172,3 +172,12 @@ course and variant:
 
 Keep the app code mostly as it is: you're graded on how you build, ship, secure
 and run it, not on new features.
+
+## What I learned
+- **Size the control plane for peak, not idle:** the 2 GB k3s server ran out of memory under deploys and load; resizing to 4 GB fixed it.
+- **Spot capacity can disappear:** one instance type in one zone is not enough for spiky traffic; use several spot pools and keep N+1 nodes.
+- **Drills find real bugs:** the node/zone drills led to soft zone spreading and 30 s tolerations; the DB drills proved RTO (failover 15 s, restore 59 s).
+- **Everything as code pays off:** after a broken NAT image the whole platform was destroyed and rebuilt from this repository with one command.
+- **Small details break automation:** SSM runs `/bin/sh`, Postgres needs `include_dir`, and GitHub OIDC can use an immutable-id subject.
+
+Demo video: https://youtu.be/MycS0mPW-7A · Release: `final`
