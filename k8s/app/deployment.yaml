@@ -33,6 +33,10 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       terminationGracePeriodSeconds: 20
+      # move pods off a dead/unreachable node after 30 s (default is 300 s)
+      tolerations:
+        - { key: node.kubernetes.io/not-ready, operator: Exists, effect: NoExecute, tolerationSeconds: 30 }
+        - { key: node.kubernetes.io/unreachable, operator: Exists, effect: NoExecute, tolerationSeconds: 30 }
       # spread replicas over both AZs, then over nodes. Soft (ScheduleAnyway):
       # with a hard rule, losing a zone left new pods Pending because the dead
       # zone still counted as a domain with 0 pods.
