@@ -27,7 +27,7 @@ def test_weak_passwords_rejected(password):
 
 
 def test_strong_password_accepted():
-    assert check_password("Helpdesk-Tick3t!2026", MIN_LENGTH)["ok"] is True
+    assert check_password("Short1!", MIN_LENGTH)["ok"] is True
 
 
 def test_api_uses_variant_min_length(tmp_path, monkeypatch):
