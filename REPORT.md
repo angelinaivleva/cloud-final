@@ -246,7 +246,7 @@ State is never in git (`.gitignore`), encrypted, versioned (old versions 30 d), 
 | EBS gp3 (~122 GB) + snapshots | | ~13.1 |
 | S3, Route 53 zone, CloudWatch alarms, ECR | | ~2.4 |
 | **Total if left running 24/7** | | **≈ $127** |
-**How the $40 cap is met:** the platform runs only for build/test/demo sessions (`ops/pause.sh` between sessions cuts it to ≈ $1.1/day: EBS + ALB + IPs; `ops/down.sh` to $0). ⟨N⟩ hours of running ≈ ⟨$⟩. Actual spend: ⟨`ops/cost-report.sh` output⟩; budget alert at $40 with 50/80/100 % and forecast notifications 📸.
+**How the $40 cap is met:** the platform runs only for build/test/demo sessions (`ops/pause.sh` between sessions cuts it to ≈ $1.1/day: EBS + ALB + IPs; `ops/down.sh` to $0). Actual spend for the whole project (Cost Explorer, 2026-12-01 → 2026-12-14, two build/test/drill sessions plus one full rebuild): **$2.93** incl. tax (EC2 compute $1.87, ELB $0.27, VPC/public IPv4 $0.19, EBS/other $0.18, S3 $0.02, tax $0.40), i.e. **7 % of the $40 budget**; Cost Explorer lags ~24 h, so the final figure is slightly higher; budget alert at $40 with 50/80/100 % and forecast notifications 📸.
 **Optimizations (implemented):** (1) k3s instead of EKS: −$73/month; (2) NAT instance instead of 2 NAT gateways: −$70; (3) SSM Parameter Store instead of Secrets Manager: −$4.8; (4) Graviton t4g + spot agents: −20–70 % per node; (5) S3 gateway endpoint (no NAT data charges for backups/images); (6) pause/resume and destroy between sessions; (7) basic 5-min EC2 monitoring, 7-day Prometheus/Loki retention, S3 lifecycle rules.
 
 **Teardown proof:** `ops/down.sh` → `ops/leftovers.sh` (no instances, volumes, ALBs, EIPs; only the state bucket and SSM parameters). 📸 + final billing page.
