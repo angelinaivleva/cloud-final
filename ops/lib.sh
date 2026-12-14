@@ -57,8 +57,15 @@ ssm_run() { # ssm_run <instance-id> <script-text> [timeout-seconds]
     case "$status" in Pending|InProgress|Delayed) [ "$waited" -lt $((timeout + 120)) ] && continue ;; esac
     break
   done
-  aws ssm get-command-invocation --command-id "$cmd" --instance-id "$id" \
-    --query '[StandardOutputContent,StandardErrorContent]' --output text
+  # stdout -> stdout, stderr -> stderr (one text query for both would glue a TAB
+  # onto the last stdout line and break callers that compare values)
+  local out err
+  out=$(aws ssm get-command-invocation --command-id "$cmd" --instance-id "$id" \
+        --query StandardOutputContent --output text)
+  err=$(aws ssm get-command-invocation --command-id "$cmd" --instance-id "$id" \
+        --query StandardErrorContent --output text)
+  [ -n "$out" ] && printf '%s\n' "$out"
+  [ -n "$err" ] && printf '%s\n' "$err" >&2
   [ "$status" = "Success" ] || { die "remote command $cmd on $id ended with $status"; return 1; }
 }
 

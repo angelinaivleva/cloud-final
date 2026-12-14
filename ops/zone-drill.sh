@@ -37,7 +37,7 @@ esac
 
 log "waiting until the deployment is fully available again"
 for _ in $(seq 1 120); do
-  ready=$(kctl -n "$NS" get deploy "$APP" -o jsonpath='{.status.availableReplicas}/{.spec.replicas}' | head -n1)
+  ready=$(kctl -n "$NS" get deploy "$APP" -o jsonpath='{.status.availableReplicas}/{.spec.replicas}' | head -n1 | tr -d '[:space:]')
   [ "${ready%/*}" = "${ready#*/}" ] && [ "${ready%/*}" != "" ] && [ "$(elapsed "$start")" -gt 20 ] && break
   sleep 5
 done
