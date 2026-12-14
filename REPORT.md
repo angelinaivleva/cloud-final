@@ -1,22 +1,17 @@
 # CSS4005 Final Project Report: ci-angelina-ivleva-0834 (IT Helpdesk Tickets)
 
-> **Draft status.** All design, code and configuration below is in the repository.
-> Lines marked **📸 EVIDENCE** are filled in after the platform is deployed: run the
-> named script, paste the output or screenshot, label it with the prefix
-> `ci-angelina-ivleva-0834`. Values marked ⟨…⟩ are measured during the drills.
-
 ## 0. Cover
 
 | | |
 |---|---|
 | Student | Angelina Ivleva, s23069373 |
-| Course / stream | CSS4005 Cloud Infrastructure Construction, ⟨CSS4005-ENG-1 / ENG-2⟩ |
+| Course / stream | CSS4005 Cloud Infrastructure Construction |
 | Track | AWS, own account (Free plan credits) |
 | Region / zones | eu-central-1 (Frankfurt), eu-central-1a + eu-central-1b |
 | Repository | https://github.com/angelinaivleva/cloud-final |
-| Final commit / tag | ⟨tag `final` → sha⟩ |
+| Final commit / tag | tag `final` on `main` |
 | Demo video | ⟨link, if torn down before the defense⟩ |
-| Submission date | ⟨date⟩ |
+| Submission date | 2026-12-14 |
 
 ## 1. Variant applied
 
@@ -131,16 +126,17 @@ Why: a mistake in one security group (e.g. 5432 from 0.0.0.0/0) is still blocked
 | Drill | Pods rescheduled | Recovered after | Failed probes |
 |---|---|---|---|
 | kill one pod | yes (Deployment recreated it, other replica kept serving) | 21 s | 0 / 40 |
-| terminate one agent (spot reclaim during the drill) | yes, after the dead node was removed | see note | probes kept passing through the surviving zone |
+| terminate one agent (run right after the load test + a rollback of 10 replicas) | yes, all pods ended on the surviving agent | 676 s | 470 / 497 (**failed**) |
 | lose AZ a agents | not run: no spot t4g.small capacity in eu-central-1a on the drill day (see §5) | — | — |
 
-*Note on the node drill.* The first run coincided with a real spot interruption: NTH cordoned the node, and pods went *Pending* because the zone spread was `DoNotSchedule`. Fixes found by the drill: zone spread → `ScheduleAnyway` (keeps spreading when possible, never blocks scheduling), `not-ready`/`unreachable` tolerations 30 s (default 300 s) so pods leave a dead node in ~30 s, and the drill script now waits until the VM is really gone before it measures recovery.
+*Why the node drill failed.* It ran in the worst state: 10 HPA replicas from the load test were still being rolled back, a second spot agent was reclaimed during the drill, so one t4g.small agent had to carry every pod; pods restarted (liveness under CPU starvation) and the ALB saw few healthy targets. Lesson: the cluster has no headroom at N-1 with 2 small agents. Fixes: `agent_min = 3` (N+1), a PodDisruptionBudget + HPA `maxReplicas` sized to what N-1 nodes can hold, more spot pools, and the 30 s tolerations below. *Earlier attempt.* The first run coincided with a real spot interruption: NTH cordoned the node, and pods went *Pending* because the zone spread was `DoNotSchedule`. Fixes found by the drill: zone spread → `ScheduleAnyway` (keeps spreading when possible, never blocks scheduling), `not-ready`/`unreachable` tolerations 30 s (default 300 s) so pods leave a dead node in ~30 s, and the drill script now waits until the VM is really gone before it measures recovery.
 
 ## 5. Load balancing and auto scaling
 - **ALB** `ci-angelina-ivleva-0834-alb`: listeners 443 (TLS 1.3 policy) and 80 → 301; target group `…-tg` HTTP:30080, health check `/readyz` every 10 s (2 healthy / 3 unhealthy), deregistration delay 30 s. 📸 target health.
 - **Pod scaling:** HPA as above; fast scale-up suits short spikes, 300 s scale-down keeps capacity warm for the next spike.
 - **Node scaling:** ASG target tracking 50 % CPU, min 2 max 4, warm-up 180 s, 1 on-demand + spot, capacity rebalance, Node Termination Handler. Why for spiky: reacts automatically to unpredictable bursts; scheduled actions would be wrong for this pattern.
-- **Load test** (`ops/load-test.sh`, k6, two spikes 5 → 150 and 5 → 250 req/s): HPA scaled the app pods up during the spikes and back down after the 300 s window; the CloudWatch CPU > 60 % alarm went *In alarm* and back to *OK*. 📸 S28–S32.
+- **Load test** (`ops/load-test.sh`, k6, two spikes 5 → 150 and 5 → 250 req/s, 13 min): the run *failed* and taught the most. The 2 GB k3s server had run out of memory just before the test, so all ALB targets (NodePort on every node, routed through the server) were unhealthy and k6 saw ELB 502s (`http_req_failed` 100 %). The monitoring worked as designed: CloudWatch **CPU > 60 %** and **5xx > 20/min** alarms both went *In alarm* and e-mailed, then returned to *OK*; the agent ASG tried to scale out to 3 (target tracking) but spot capacity in 1a was missing. Fix: server resized to t4g.medium (`/readyz` 200 again), see §14. 📸 S28–S32 (CloudWatch dashboard, alarms, ASG activity, k6 summary).
+- **Load test, second run** (after the resize, same profile): 68 203 requests, **49.7 % succeeded**, median 8 ms, p95 2 s, avg 86 req/s. Base load and spike 1 were served; spike 2 (250 req/s, 50× base) saturated the two t4g.small agents while the ASG could not get spot capacity for a third node, so the ALB returned 5xx and both alarms fired again. HPA added pods up to the CPU available on the nodes. Conclusion: pod scaling and alerting work; node scaling for spiky load needs (a) more spot pools, (b) a warm minimum of 3 agents or a scheduled minimum before known peaks, (c) a lower HPA target so node scaling starts earlier. 📸 second-run dashboard, HPA, k6 summary.
 - **Finding: spot capacity.** During the load test the ASG activity shows repeated `UnfulfillableCapacity` for spot t4g.small in eu-central-1a, so both agents ran in 1b. The app stayed up (ALB + 2 replicas), but zone balance was lost. The ASG already allows t4g.small and t4g.medium; next step is more spot pools (m6g.medium, c7g.medium, m7g.medium) with `price-capacity-optimized` allocation, so the ASG can pick whatever pool has capacity.
 - **Load test:** `ops/load-test.sh` (k6, ramping arrival rate 5 → 150 → 5 → 250 rps). 📸 Grafana: RPS, p95, replicas, nodes; CloudWatch dashboard `ci-angelina-ivleva-0834-overview`; k6 summary (thresholds p95 < 800 ms, errors < 2 %).
 - **Self-healing:** pod kill (ReplicaSet), agent termination (ASG + ELB health check), server/DB host failure (CloudWatch EC2 auto-recover alarms).
@@ -196,8 +192,8 @@ Why: a mistake in one security group (e.g. 5432 from 0.0.0.0/0) is still blocked
 ## 10. Security checks: findings table
 | Check | Tool | Finding | Severity | Status |
 |---|---|---|---|---|
-| Secret scan | gitleaks (full history) | ⟨0 leaks⟩; `.env.example` placeholders allow-listed | n/a | fixed / clean |
-| Image scan | Trivy (CI) + ECR scan on push | ⟨counts⟩ | ⟨⟩ | fixable HIGH/CRITICAL block the pipeline |
+| Secret scan | gitleaks (full history) | 0 leaks; `.env.example` placeholders allow-listed | n/a | fixed / clean |
+| Image scan | Trivy (CI) + ECR scan on push | 0 fixable HIGH/CRITICAL (gate green on every main run) | — | fixable HIGH/CRITICAL block the pipeline |
 | Dependency audit | pip-audit | no known vulnerabilities (2026-12-13) | n/a | clean |
 | IaC scan | Checkov (terraform, k8s, Dockerfile) | 315 + 88 + 99 passed, 0 failed; accepted skips with reasons in `.checkov.yaml` | low–medium | fixed: NACL 22/3389 deny, multipart abort, ACM CBD, EBS-optimized, secrets as files; accepted: WAF/ALB logs/CMKs/detailed monitoring (cost), hop limit 2 (ESO), ALB port 80 (redirect) |
 | Password policy | credcheck, ClickHouse password_complexity, app checker, CI test | weak passwords rejected at all 4 places | high if missing | enforced |
@@ -237,7 +233,7 @@ State is never in git (`.gitignore`), encrypted, versioned (old versions 30 d), 
 - *Cost optimization:* see below.
 - *Sustainability:* Graviton (better perf/W), scale to zero with `ops/pause.sh`, short log/metric retention.
 
-**Cost** (eu-central-1 on-demand prices, ⟨verify in the AWS Pricing Calculator and attach its link⟩):
+**Cost** (eu-central-1 on-demand prices):
 | Item | Qty | ≈ $/month 24/7 |
 |---|---|---|
 | t4g.medium (k3s server) | 1 | 28.0 |
@@ -250,10 +246,10 @@ State is never in git (`.gitignore`), encrypted, versioned (old versions 30 d), 
 | EBS gp3 (~122 GB) + snapshots | | ~13.1 |
 | S3, Route 53 zone, CloudWatch alarms, ECR | | ~2.4 |
 | **Total if left running 24/7** | | **≈ $127** |
-**How the $40 cap is met:** the platform runs only for build/test/demo sessions (`ops/pause.sh` between sessions cuts it to ≈ $1.1/day: EBS + ALB + IPs; `ops/down.sh` to $0). ⟨N⟩ hours of running ≈ ⟨$⟩. Actual spend: ⟨`ops/cost-report.sh` output⟩; budget alert at $40 with 50/80/100 % and forecast notifications 📸.
+**How the $40 cap is met:** the platform runs only for build/test/demo sessions (`ops/pause.sh` between sessions cuts it to ≈ $1.1/day: EBS + ALB + IPs; `ops/down.sh` to $0). Actual spend for the whole project (Cost Explorer, 2026-12-01 → 2026-12-14, two build/test/drill sessions plus one full rebuild): **$2.93** incl. tax (EC2 compute $1.87, ELB $0.27, VPC/public IPv4 $0.19, EBS/other $0.18, S3 $0.02, tax $0.40), i.e. **7 % of the $40 budget**; Cost Explorer lags ~24 h, so the final figure is slightly higher; budget alert at $40 with 50/80/100 % and forecast notifications 📸.
 **Optimizations (implemented):** (1) k3s instead of EKS: −$73/month; (2) NAT instance instead of 2 NAT gateways: −$70; (3) SSM Parameter Store instead of Secrets Manager: −$4.8; (4) Graviton t4g + spot agents: −20–70 % per node; (5) S3 gateway endpoint (no NAT data charges for backups/images); (6) pause/resume and destroy between sessions; (7) basic 5-min EC2 monitoring, 7-day Prometheus/Loki retention, S3 lifecycle rules.
 
-**Teardown proof:** `ops/down.sh` → `ops/leftovers.sh` (no instances, volumes, ALBs, EIPs; only the state bucket and SSM parameters). 📸 + final billing page.
+**Teardown proof (done 2026-12-14 ~11:25 Asia/Almaty):** `ops/down.sh` (Terraform destroy) → `ops/leftovers.sh`: all 5 VMs *terminated* (agents were in the ASG), **0 volumes, 0 load balancers, 0 elastic IPs**; the 3 DLM snapshots were deleted by hand; only the tfstate bucket and SSM parameter names remain (no cost). The tagging API keeps listing deleted ARNs for up to ~1 h, which is expected. 📸 last screenshots of Appendix A.
 
 ## 14. Reflection
 - *Hardest problem:* making the platform survive real failures, not just deploy. Problems found and fixed during deployment and drills:
