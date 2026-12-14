@@ -6,7 +6,7 @@ URL="${APP_URL:-$(tf_out app_url)}"; TTL="${TTL:-300}"
 id=$(curl -sk -X POST "$URL/api/items" -H 'content-type: application/json' -d '{"title":"VPN broken","description":"see screenshot"}' | jq -r .id)
 echo "screenshot of the error" > /tmp/attachment.txt
 curl -sk -F "file=@/tmp/attachment.txt" "$URL/api/items/$id/attachment" | jq -c .
-signed=$(curl -sk "$URL/api/items/$id/attachment-url" | jq -r .url)
+signed=$(curl -sk "$URL/api/items/$id/attachment-url?ttl=$TTL" | jq -r .url)
 echo "signed URL: ${signed%%\?*}?X-Amz-...(truncated)"
 echo "direct object URL without signature -> $(curl -s -o /dev/null -w '%{http_code}' "${signed%%\?*}") (expect 403)"
 echo "signed URL now                       -> $(curl -s -o /dev/null -w '%{http_code}' "$signed") (expect 200)"

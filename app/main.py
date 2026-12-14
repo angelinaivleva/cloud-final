@@ -211,13 +211,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return Response(data, media_type=item.attachment_type or "application/octet-stream", headers=headers)
 
     @app.get("/api/items/{item_id}/attachment-url")
-    def attachment_url(item_id: int):
-        """Presigned (expiring) download link straight from object storage."""
+    def attachment_url(item_id: int, ttl: int | None = None):
+        """Presigned (expiring) download link straight from object storage.
+
+        ``ttl`` may shorten the lifetime (30 s .. configured maximum), never extend it."""
         with db.session() as s:
             item = get_or_404(s, item_id)
             if not item.attachment_key:
                 raise HTTPException(404, "no attachment")
-            ttl = settings.presign_ttl_seconds
+            max_ttl = settings.presign_ttl_seconds
+            ttl = max_ttl if ttl is None else max(30, min(ttl, max_ttl))
             url = storage.presign(item.attachment_key, item.attachment_name or "file", ttl)
             if not url:
                 raise HTTPException(501, "signed URLs need STORAGE_BACKEND=s3 or gcs")
