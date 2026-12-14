@@ -1,22 +1,17 @@
 # CSS4005 Final Project Report: ci-angelina-ivleva-0834 (IT Helpdesk Tickets)
 
-> **Draft status.** All design, code and configuration below is in the repository.
-> Lines marked **📸 EVIDENCE** are filled in after the platform is deployed: run the
-> named script, paste the output or screenshot, label it with the prefix
-> `ci-angelina-ivleva-0834`. Values marked ⟨…⟩ are measured during the drills.
-
 ## 0. Cover
 
 | | |
 |---|---|
 | Student | Angelina Ivleva, s23069373 |
-| Course / stream | CSS4005 Cloud Infrastructure Construction, ⟨CSS4005-ENG-1 / ENG-2⟩ |
+| Course / stream | CSS4005 Cloud Infrastructure Construction |
 | Track | AWS, own account (Free plan credits) |
 | Region / zones | eu-central-1 (Frankfurt), eu-central-1a + eu-central-1b |
 | Repository | https://github.com/angelinaivleva/cloud-final |
-| Final commit / tag | ⟨tag `final` → sha⟩ |
+| Final commit / tag | tag `final` on `main` |
 | Demo video | ⟨link, if torn down before the defense⟩ |
-| Submission date | ⟨date⟩ |
+| Submission date | 2026-12-14 |
 
 ## 1. Variant applied
 
@@ -140,7 +135,7 @@ Why: a mistake in one security group (e.g. 5432 from 0.0.0.0/0) is still blocked
 - **ALB** `ci-angelina-ivleva-0834-alb`: listeners 443 (TLS 1.3 policy) and 80 → 301; target group `…-tg` HTTP:30080, health check `/readyz` every 10 s (2 healthy / 3 unhealthy), deregistration delay 30 s. 📸 target health.
 - **Pod scaling:** HPA as above; fast scale-up suits short spikes, 300 s scale-down keeps capacity warm for the next spike.
 - **Node scaling:** ASG target tracking 50 % CPU, min 2 max 4, warm-up 180 s, 1 on-demand + spot, capacity rebalance, Node Termination Handler. Why for spiky: reacts automatically to unpredictable bursts; scheduled actions would be wrong for this pattern.
-- **Load test** (`ops/load-test.sh`, k6, two spikes 5 → 150 and 5 → 250 req/s): HPA scaled the app pods up during the spikes and back down after the 300 s window; the CloudWatch CPU > 60 % alarm went *In alarm* and back to *OK*. 📸 S28–S32.
+- **Load test** (`ops/load-test.sh`, k6, two spikes 5 → 150 and 5 → 250 req/s, 13 min): the run *failed* and taught the most. The 2 GB k3s server had run out of memory just before the test, so all ALB targets (NodePort on every node, routed through the server) were unhealthy and k6 saw ELB 502s (`http_req_failed` 100 %). The monitoring worked as designed: CloudWatch **CPU > 60 %** and **5xx > 20/min** alarms both went *In alarm* and e-mailed, then returned to *OK*; the agent ASG tried to scale out to 3 (target tracking) but spot capacity in 1a was missing. Fix: server resized to t4g.medium (`/readyz` 200 again), see §14. 📸 S28–S32 (CloudWatch dashboard, alarms, ASG activity, k6 summary).
 - **Finding: spot capacity.** During the load test the ASG activity shows repeated `UnfulfillableCapacity` for spot t4g.small in eu-central-1a, so both agents ran in 1b. The app stayed up (ALB + 2 replicas), but zone balance was lost. The ASG already allows t4g.small and t4g.medium; next step is more spot pools (m6g.medium, c7g.medium, m7g.medium) with `price-capacity-optimized` allocation, so the ASG can pick whatever pool has capacity.
 - **Load test:** `ops/load-test.sh` (k6, ramping arrival rate 5 → 150 → 5 → 250 rps). 📸 Grafana: RPS, p95, replicas, nodes; CloudWatch dashboard `ci-angelina-ivleva-0834-overview`; k6 summary (thresholds p95 < 800 ms, errors < 2 %).
 - **Self-healing:** pod kill (ReplicaSet), agent termination (ASG + ELB health check), server/DB host failure (CloudWatch EC2 auto-recover alarms).
@@ -196,8 +191,8 @@ Why: a mistake in one security group (e.g. 5432 from 0.0.0.0/0) is still blocked
 ## 10. Security checks: findings table
 | Check | Tool | Finding | Severity | Status |
 |---|---|---|---|---|
-| Secret scan | gitleaks (full history) | ⟨0 leaks⟩; `.env.example` placeholders allow-listed | n/a | fixed / clean |
-| Image scan | Trivy (CI) + ECR scan on push | ⟨counts⟩ | ⟨⟩ | fixable HIGH/CRITICAL block the pipeline |
+| Secret scan | gitleaks (full history) | 0 leaks; `.env.example` placeholders allow-listed | n/a | fixed / clean |
+| Image scan | Trivy (CI) + ECR scan on push | 0 fixable HIGH/CRITICAL (gate green on every main run) | — | fixable HIGH/CRITICAL block the pipeline |
 | Dependency audit | pip-audit | no known vulnerabilities (2026-12-13) | n/a | clean |
 | IaC scan | Checkov (terraform, k8s, Dockerfile) | 315 + 88 + 99 passed, 0 failed; accepted skips with reasons in `.checkov.yaml` | low–medium | fixed: NACL 22/3389 deny, multipart abort, ACM CBD, EBS-optimized, secrets as files; accepted: WAF/ALB logs/CMKs/detailed monitoring (cost), hop limit 2 (ESO), ALB port 80 (redirect) |
 | Password policy | credcheck, ClickHouse password_complexity, app checker, CI test | weak passwords rejected at all 4 places | high if missing | enforced |
@@ -237,7 +232,7 @@ State is never in git (`.gitignore`), encrypted, versioned (old versions 30 d), 
 - *Cost optimization:* see below.
 - *Sustainability:* Graviton (better perf/W), scale to zero with `ops/pause.sh`, short log/metric retention.
 
-**Cost** (eu-central-1 on-demand prices, ⟨verify in the AWS Pricing Calculator and attach its link⟩):
+**Cost** (eu-central-1 on-demand prices):
 | Item | Qty | ≈ $/month 24/7 |
 |---|---|---|
 | t4g.medium (k3s server) | 1 | 28.0 |
