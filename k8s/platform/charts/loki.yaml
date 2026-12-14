@@ -37,6 +37,13 @@ spec:
       # emptyDir instead (lost on reschedule; acceptable for this platform).
       persistence:
         enabled: false
+      # the root filesystem is read-only: give Loki a writable emptyDir
+      extraVolumes:
+        - name: loki-data
+          emptyDir: { sizeLimit: 2Gi }
+      extraVolumeMounts:
+        - name: loki-data
+          mountPath: /var/loki
       resources:
         requests: { cpu: 50m, memory: 192Mi }
         limits: { memory: 512Mi }
