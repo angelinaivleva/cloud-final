@@ -126,10 +126,10 @@ Why: a mistake in one security group (e.g. 5432 from 0.0.0.0/0) is still blocked
 | Drill | Pods rescheduled | Recovered after | Failed probes |
 |---|---|---|---|
 | kill one pod | yes (Deployment recreated it, other replica kept serving) | 21 s | 0 / 40 |
-| terminate one agent (spot reclaim during the drill) | yes, after the dead node was removed | see note | probes kept passing through the surviving zone |
+| terminate one agent (run right after the load test + a rollback of 10 replicas) | yes, all pods ended on the surviving agent | 676 s | 470 / 497 (**failed**) |
 | lose AZ a agents | not run: no spot t4g.small capacity in eu-central-1a on the drill day (see §5) | — | — |
 
-*Note on the node drill.* The first run coincided with a real spot interruption: NTH cordoned the node, and pods went *Pending* because the zone spread was `DoNotSchedule`. Fixes found by the drill: zone spread → `ScheduleAnyway` (keeps spreading when possible, never blocks scheduling), `not-ready`/`unreachable` tolerations 30 s (default 300 s) so pods leave a dead node in ~30 s, and the drill script now waits until the VM is really gone before it measures recovery.
+*Why the node drill failed.* It ran in the worst state: 10 HPA replicas from the load test were still being rolled back, a second spot agent was reclaimed during the drill, so one t4g.small agent had to carry every pod; pods restarted (liveness under CPU starvation) and the ALB saw few healthy targets. Lesson: the cluster has no headroom at N-1 with 2 small agents. Fixes: `agent_min = 3` (N+1), a PodDisruptionBudget + HPA `maxReplicas` sized to what N-1 nodes can hold, more spot pools, and the 30 s tolerations below. *Earlier attempt.* The first run coincided with a real spot interruption: NTH cordoned the node, and pods went *Pending* because the zone spread was `DoNotSchedule`. Fixes found by the drill: zone spread → `ScheduleAnyway` (keeps spreading when possible, never blocks scheduling), `not-ready`/`unreachable` tolerations 30 s (default 300 s) so pods leave a dead node in ~30 s, and the drill script now waits until the VM is really gone before it measures recovery.
 
 ## 5. Load balancing and auto scaling
 - **ALB** `ci-angelina-ivleva-0834-alb`: listeners 443 (TLS 1.3 policy) and 80 → 301; target group `…-tg` HTTP:30080, health check `/readyz` every 10 s (2 healthy / 3 unhealthy), deregistration delay 30 s. 📸 target health.
